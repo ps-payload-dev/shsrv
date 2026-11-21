@@ -13,7 +13,7 @@ ELFLDR_DIR ?= $(DEPS_DIR)/elfldr
 PTRACE := $(PTRACE_DIR)/build/$(PLATFORM)/libptrace.a
 ELFLDR := $(ELFLDR_DIR)/build/$(PLATFORM)/lib-elfldr.a
 PTRACE_HEADERS := $(if $(wildcard $(PTRACE_DIR)/headers/ptrace.h),headers,include)
-ELFLDR_HEADERS := $(if $(wildcard $(ELFLDR_DIR)/headers/shared/elfldr.h),headers/shared,shared)
+ELFLDR_HEADERS := headers
 ELFLDR_SOURCE := $(if $(wildcard $(ELFLDR_DIR)/source/shared/notify.c),source/shared,shared)
 ELFLDR_SRCS := $(wildcard $(ELFLDR_DIR)/shared/*.c $(ELFLDR_DIR)/source/*/*.c $(ELFLDR_DIR)/$(PLATFORM)/*.c)
 
