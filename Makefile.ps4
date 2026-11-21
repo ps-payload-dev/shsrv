@@ -1,0 +1,16 @@
+PLATFORM := ps4
+PS4_HOST ?= ps4
+PS4_PORT ?= 9021
+SH_PORT ?= 2323
+
+ifndef PS4_PAYLOAD_SDK
+$(error PS4_PAYLOAD_SDK is undefined)
+endif
+include $(PS4_PAYLOAD_SDK)/toolchain/orbis.mk
+
+BIN := build/ps4/shsrv-ps4.elf
+DEPLOY := $(PS4_DEPLOY)
+HOST := $(PS4_HOST)
+PORT := $(PS4_PORT)
+
+include Makefile.build

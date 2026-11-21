@@ -1,0 +1,103 @@
+BUILD_DIR := build/$(PLATFORM)
+OBJ_DIR := $(BUILD_DIR)/objects
+GEN_DIR := $(BUILD_DIR)/gen
+SH := $(OBJ_DIR)/sh.elf
+
+# dependencies (support both the old include/shared and the new headers/source
+# layouts)
+PTRACE_REPO ?= https://github.com/ps-payload-dev/lib-ptrace.git
+ELFLDR_REPO ?= https://github.com/ps-payload-dev/elfldr.git
+DEPS_DIR ?= deps
+PTRACE_DIR ?= $(DEPS_DIR)/lib-ptrace
+ELFLDR_DIR ?= $(DEPS_DIR)/elfldr
+PTRACE := $(PTRACE_DIR)/build/$(PLATFORM)/libptrace.a
+ELFLDR := $(ELFLDR_DIR)/build/$(PLATFORM)/lib-elfldr.a
+PTRACE_HEADERS := $(if $(wildcard $(PTRACE_DIR)/headers/ptrace.h),headers,include)
+ELFLDR_HEADERS := $(if $(wildcard $(ELFLDR_DIR)/headers/shared/elfldr.h),headers/shared,shared)
+ELFLDR_SOURCE := $(if $(wildcard $(ELFLDR_DIR)/source/shared/notify.c),source/shared,shared)
+ELFLDR_SRCS := $(wildcard $(ELFLDR_DIR)/shared/*.c $(ELFLDR_DIR)/source/*/*.c $(ELFLDR_DIR)/$(PLATFORM)/*.c)
+
+CFLAGS := -Wall -Werror -Iheaders -Iheaders/bundles -I$(GEN_DIR)
+CFLAGS += -DSHSRV_PORT=$(SH_PORT)
+CFLAGS += -I"$(PTRACE_DIR)/$(PTRACE_HEADERS)" -I"$(ELFLDR_DIR)/$(ELFLDR_HEADERS)"
+
+# bundles linked straight into sh.elf
+CORE_SRCS := $(wildcard source/bundles/core/*.c)
+CORE_LIB := $(OBJ_DIR)/bundles/core/lib.a
+
+# bundles wrapping a nested ELF: <name>.c is the nested ELF, main.c spawns it
+NESTED := http_get launch suspend hbldr pkg_install
+NESTED_LIBS := $(foreach b,$(NESTED),$(OBJ_DIR)/bundles/$(b)/lib.a)
+
+LDADD_http_get := -lkernel_sys -lSceNet -lSceSsl -lSceHttp
+LDADD_launch := -lSceSystemService -lSceUserService
+LDADD_suspend := -lSceSystemService
+LDADD_hbldr := -lkernel_sys -lSceSystemService -lSceUserService
+LDADD_pkg_install := -lSceIpmi -lSceAppInstUtil
+EXTRA_hbldr := $(ELFLDR) $(PTRACE)
+
+.PHONY: all clean test format
+all: $(BIN)
+
+$(PTRACE_DIR)/Makefile:
+	git clone --depth 1 $(PTRACE_REPO) $(PTRACE_DIR)
+
+$(PTRACE): $(PTRACE_DIR)/Makefile
+	$(MAKE) -C $(PTRACE_DIR) PLATFORM=$(PLATFORM) all
+
+$(ELFLDR_DIR)/Makefile:
+	git clone --depth 1 $(ELFLDR_REPO) $(ELFLDR_DIR)
+
+$(ELFLDR): $(ELFLDR_DIR)/Makefile $(ELFLDR_SRCS) $(PTRACE)
+	$(MAKE) -C $(ELFLDR_DIR) PLATFORM=$(PLATFORM) all
+
+$(OBJ_DIR)/%.o: source/%.c | $(ELFLDR) $(PTRACE)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/notify.o: $(ELFLDR_DIR)/$(ELFLDR_SOURCE)/notify.c | $(ELFLDR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(CORE_LIB): $(patsubst source/%.c,$(OBJ_DIR)/%.o,$(CORE_SRCS))
+	$(AR) -rsc $@ $^
+
+# xxd names the arrays after the input file, so run it next to the ELF
+define NESTED_RULES
+$$(OBJ_DIR)/bundles/$(1)/$(1).elf: $$(OBJ_DIR)/bundles/$(1)/$(1).o $$(EXTRA_$(1))
+	$$(CC) $$(LDADD_$(1)) -o $$@ $$^
+
+$$(GEN_DIR)/$(1).elf.inc: $$(OBJ_DIR)/bundles/$(1)/$(1).elf
+	@mkdir -p $$(dir $$@)
+	cd $$(dir $$<) && xxd -i $(1).elf > $$(abspath $$@)
+
+$$(OBJ_DIR)/bundles/$(1)/main.o: $$(GEN_DIR)/$(1).elf.inc
+
+$$(OBJ_DIR)/bundles/$(1)/lib.a: $$(OBJ_DIR)/bundles/$(1)/main.o
+	$$(AR) -rsc $$@ $$^
+endef
+$(foreach b,$(NESTED),$(eval $(call NESTED_RULES,$(b))))
+
+$(SH): $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o $(CORE_LIB) $(NESTED_LIBS) $(ELFLDR) $(PTRACE)
+	$(CC) -lkernel_sys -o $@ $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o \
+	      $(foreach l,$(CORE_LIB) $(NESTED_LIBS),-Wl,--whole-archive $(l)) \
+	      $(ELFLDR) $(PTRACE)
+
+$(GEN_DIR)/sh.elf.inc: $(SH)
+	@mkdir -p $(dir $@)
+	cd $(dir $<) && xxd -i sh.elf > $(abspath $@)
+
+$(OBJ_DIR)/shsrv.o: $(GEN_DIR)/sh.elf.inc
+
+$(BIN): $(OBJ_DIR)/shsrv.o $(OBJ_DIR)/notify.o $(ELFLDR) $(PTRACE)
+	@mkdir -p $(dir $@)
+	$(CC) -lkernel_sys -o $@ $^
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+test: $(BIN)
+	$(DEPLOY) -h $(HOST) -p $(PORT) $<
+
+format:
+	clang-format -i $(filter-out %/libtelnet.c %/libtelnet.h,$(wildcard source/*.c source/bundles/*/*.c headers/*.h headers/bundles/*.h))

@@ -1,0 +1,16 @@
+PLATFORM := ps5
+PS5_HOST ?= ps5
+PS5_PORT ?= 9021
+SH_PORT ?= 2323
+
+ifndef PS5_PAYLOAD_SDK
+$(error PS5_PAYLOAD_SDK is undefined)
+endif
+include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
+
+BIN := build/ps5/shsrv-ps5.elf
+DEPLOY := $(PS5_DEPLOY)
+HOST := $(PS5_HOST)
+PORT := $(PS5_PORT)
+
+include Makefile.build
