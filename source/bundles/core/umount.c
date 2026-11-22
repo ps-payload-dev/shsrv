@@ -43,8 +43,7 @@ umount_main(int argc, char **argv) {
       case 'h':
       default:
         printf("usage: %s [-f] <dir>\n", argv[0]);
-        exit(1);
-        break;
+        return 1;
     }
   }
 

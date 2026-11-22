@@ -202,8 +202,7 @@ mount_main(int argc, char **argv) {
       default:
         printf("usage: %s -t fstype [-u] [-o otpions] <device> <dir>\n",
                argv[0]);
-        exit(1);
-        break;
+        return 1;
     }
   }
 

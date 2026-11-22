@@ -171,7 +171,6 @@ static void
 show_help(const char *progname) {
   printf("usage: %s [-i KEY=VALUE] [-s<SIZE> KEY=VALUE]... param.sfo\n",
          progname);
-  exit(1);
 }
 
 static int
@@ -196,6 +195,9 @@ sfocreate_main(int argc, char **argv) {
 
     } else if(!strcmp(argv[i], "-h")) {
       show_help(argv[0]);
+      free(optarg);
+      free(filename);
+      return 1;
 
     } else if(!strcmp(argv[i], "-i")) {
       if(!optarg || keyval_parse_integer(optarg)) {

@@ -371,7 +371,7 @@ sh_thread(void *ctx) {
     sh_prompt();
 
     if(!(line = sh_readline())) {
-      exit(0);
+      _exit(0);
     }
 
     if(!(cmds = sh_splitstring(line, SHELL_CMD_DELIM))) {
@@ -417,7 +417,7 @@ sh_thread(void *ctx) {
     close(outfd);
   }
 
-  exit(0);
+  _exit(0);
 }
 
 static void
@@ -526,32 +526,32 @@ main(int argc, char **argv) {
   if(!(state.telnet
        = telnet_init(telopts, sh_telnet_evt, TELNET_FLAG_NVT_EOL, &state))) {
     LOG_PERROR("telnet_init");
-    exit(errno);
+    _exit(errno);
   }
 
   if(pipe(pipefds) < 0) {
     LOG_PERROR("pipe");
-    exit(errno);
+    _exit(errno);
   }
   if(dup2(pipefds[0], STDIN_FILENO) < 0) {
     LOG_PERROR("dup2");
-    exit(errno);
+    _exit(errno);
   }
   state.stdin_write_fd = pipefds[1];
 
   if(pipe(pipefds)) {
     LOG_PERROR("pipe");
-    exit(errno);
+    _exit(errno);
   }
   state.stdout_read_fd = pipefds[0];
   if(dup2(pipefds[1], STDOUT_FILENO) < 0) {
     LOG_PERROR("dup2");
-    exit(errno);
+    _exit(errno);
   }
   setvbuf(stdout, NULL, _IONBF, 0);
   if(dup2(pipefds[1], STDERR_FILENO) < 0) {
     LOG_PERROR("dup2");
-    exit(errno);
+    _exit(errno);
   }
   setvbuf(stderr, NULL, _IONBF, 0);
 
@@ -569,15 +569,15 @@ main(int argc, char **argv) {
         continue;
       }
       LOG_PERROR("poll");
-      exit(errno);
+      _exit(errno);
     }
 
     if(pollfds[0].revents & POLLHUP || pollfds[1].revents & POLLHUP) {
-      exit(0);
+      _exit(0);
     }
     if(pollfds[0].revents & POLLERR || pollfds[1].revents & POLLERR) {
       LOG_PERROR("poll");
-      exit(errno);
+      _exit(errno);
     }
 
     if(pollfds[0].revents & POLLIN) {
@@ -587,9 +587,9 @@ main(int argc, char **argv) {
         }
         if(len < 0) {
           LOG_PERROR("read");
-          exit(errno);
+          _exit(errno);
         }
-        exit(0);
+        _exit(0);
       }
       telnet_recv(state.telnet, buf, len);
     }
@@ -600,14 +600,14 @@ main(int argc, char **argv) {
         }
         if(len < 0) {
           LOG_PERROR("read");
-          exit(errno);
+          _exit(errno);
         }
-        exit(0);
+        _exit(0);
       }
       telnet_send_text(state.telnet, buf, len);
     }
   }
 
   telnet_free(state.telnet);
-  exit(0);
+  _exit(0);
 }
