@@ -54,13 +54,17 @@ umount_main(int argc, char **argv) {
     return -1;
   }
 
-  if(umount2(path, flags)) {
+  int res = umount2(path, flags);
+  if(res) {
+    if(!errno) {
+      errno = res < 0 ? -res : res;
+    }
     perror(path);
   }
 
   free(path);
 
-  return 0;
+  return res ? -1 : 0;
 }
 
 __attribute__((constructor)) static void

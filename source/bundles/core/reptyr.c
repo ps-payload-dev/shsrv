@@ -34,6 +34,9 @@ ispid(const char *s) {
   return strncmp(buf, s, sizeof buf) == 0;
 }
 
+/* Attaches to the target with ptrace and, for stdout then stderr, injects
+ * our fd into it: rdup copies our fd into the target, then the old fd is
+ * closed, the copy dup2'd over it and the temporary closed. */
 static int
 reptyr_main(int argc, char **argv) {
   pid_t pid;

@@ -82,6 +82,8 @@ proc_handler(struct kinfo_proc *ki, bool header) {
   return 0;
 }
 
+/* Prints the VM map of one process. The sysctl buffer holds variable-sized
+ * kinfo_vmentry records, so the cursor advances by each kve_structsize. */
 int
 vmmap_handler(struct kinfo_proc *ki, bool header) {
   const char *str;
@@ -170,6 +172,9 @@ vmmap_handler(struct kinfo_proc *ki, bool header) {
   return 0;
 }
 
+/* Accepts "<pid>", "-a" or "-v [pid]". A pid queries one process; without
+ * it all processes are listed. Records are variable-sized, so the cursor
+ * advances by ki_structsize and the header is printed for the first only. */
 static int
 procstat_main(int argc, char **argv) {
   int code = -1;

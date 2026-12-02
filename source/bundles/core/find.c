@@ -37,6 +37,9 @@ on_SIGINT(int val) {
   interupted = 1;
 }
 
+/* Iterative glob matcher supporting '*', '?', '[...]' and backslash escapes.
+ * On a mismatch it backtracks to the position after the last '*' (retry_pat
+ * and retry_text) and advances the text by one, avoiding recursion. */
 static int
 match(const char *text, const char *pattern) {
   const char *retry_pat;

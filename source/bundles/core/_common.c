@@ -32,6 +32,9 @@ libcore_getcwd(void) {
   return getenv("PWD");
 }
 
+/* Collapses ".", ".." and repeated separators into buf, in place of realpath
+ * (no filesystem access). pos[] stacks the start of each emitted segment so
+ * ".." can pop one; leading ".." is kept for relative paths, dropped at /. */
 char *
 libcore_normpath(const char *in, char *buf, size_t bufsize) {
   char *pos[PATH_MAX];

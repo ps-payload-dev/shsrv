@@ -55,6 +55,9 @@ freadstr(FILE *fp) {
   }
 }
 
+/* Reads the SFO header and entry table, then for each entry seeks to its key
+ * (header.keys_offset + key_offset) and value (header.data_offset +
+ * val_offset) and prints it by type. */
 static int
 sfoinfo_file(FILE *fp) {
   sfo_header_t header;

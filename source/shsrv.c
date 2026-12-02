@@ -15,6 +15,9 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <errno.h>
+#include <poll.h>
+#include <time.h>
 #include <sys/types.h>
 
 #include <arpa/inet.h>
@@ -28,6 +31,7 @@ along with this program; see the file COPYING. If not, see
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <sys/user.h>
@@ -46,6 +50,9 @@ along with this program; see the file COPYING. If not, see
 #include <notify.h>
 
 #if defined(__ORBIS__)
+/* Temporarily gives this process root credentials, full caps and the root
+ * vnode/prison so the spawned shell inherits them, then restores the saved
+ * values in reverse order. The goto labels unwind only what was changed. */
 static pid_t
 elfldr_spawn_privileged(int stdio, char *const argv[], const uint8_t *elf,
                         size_t elf_size) {
@@ -154,9 +161,90 @@ restore_caps:
 }
 #endif
 
-/*
- * Serve access to sh.elf.
- */
+/* Finds a process by thread name by walking the kern.proc.all sysctl
+ * (mib 1.14.8) buffer of variable-sized kinfo_proc records. Pid is at
+ * offset 72 and the name at offset 447 in the record. Skips our own pid. */
+static pid_t
+find_pid(const char *name) {
+  int mib[4] = { 1, 14, 8, 0 };
+  pid_t mypid = getpid();
+  pid_t pid = -1;
+  size_t buf_size;
+  uint8_t *buf;
+
+  if(sysctl(mib, 4, 0, &buf_size, 0, 0)) {
+    LOG_PERROR("sysctl");
+    return -1;
+  }
+
+  if(!(buf = malloc(buf_size))) {
+    LOG_PERROR("malloc");
+    return -1;
+  }
+
+  if(sysctl(mib, 4, buf, &buf_size, 0, 0)) {
+    LOG_PERROR("sysctl");
+    free(buf);
+    return -1;
+  }
+
+  for(uint8_t *ptr = buf; ptr < (buf + buf_size);) {
+    int ki_structsize = *(int *)ptr;
+    pid_t ki_pid = *(pid_t *)&ptr[72];
+    char *ki_tdname = (char *)&ptr[447];
+
+    ptr += ki_structsize;
+    if(!strcmp(name, ki_tdname) && ki_pid != mypid) {
+      pid = ki_pid;
+    }
+  }
+
+  free(buf);
+
+  return pid;
+}
+
+static void
+replace_old_instances(void) {
+  static const char *const names[] = { "shsrv.elf", "sh" };
+  pid_t pid;
+
+  for(unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    for(int tries = 0; tries < 10 && (pid = find_pid(names[i])) > 0; tries++) {
+      LOG_PRINTF("replacing %s (pid %d)\n", names[i], pid);
+      if(kill(pid, SIGKILL)) {
+        LOG_PERROR("kill");
+        break;
+      }
+      sleep(1);
+    }
+  }
+}
+
+/* Detects a suspend/resume cycle: CLOCK_MONOTONIC stops while asleep but
+ * wall time does not, so a jump of over 5s in their difference means resume. */
+static int
+resumed_from_suspend(void) {
+  static time_t last_offset;
+  static int known;
+  struct timespec mono;
+  time_t offset;
+  int resumed;
+
+  if(clock_gettime(CLOCK_MONOTONIC, &mono)) {
+    return 0;
+  }
+  offset = time(0) - mono.tv_sec;
+  resumed = known && offset - last_offset > 5;
+  last_offset = offset;
+  known = 1;
+
+  return resumed;
+}
+
+/* Listens and spawns one shell per connection. Returns early (so main
+ * reopens the socket) when no network is up, after resume from suspend, or
+ * when the listener dies or keeps polling ready without yielding a client. */
 static int
 serve_sh(uint16_t port, int notify_user) {
   struct sockaddr_in server_addr;
@@ -169,6 +257,7 @@ serve_sh(uint16_t port, int notify_user) {
   socklen_t addr_len;
   int optval;
   int connfd;
+  pid_t pid;
   int srvfd;
 
   if(getifaddrs(&ifaddr) == -1) {
@@ -176,9 +265,6 @@ serve_sh(uint16_t port, int notify_user) {
     exit(EXIT_FAILURE);
   }
 
-  /*
-   * Enumerate all AF_INET IPs
-   */
   for(struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
     if(ifa->ifa_addr == NULL) {
       continue;
@@ -229,6 +315,13 @@ serve_sh(uint16_t port, int notify_user) {
 
   if(bind(srvfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) != 0) {
     LOG_PERROR("bind");
+    if(errno == EADDRINUSE) {
+      LOG_PRINTF("shsrv is already running on port %d, exiting\n", port);
+      notify("shsrv is already running on port %d", port);
+      close(srvfd);
+      exit(EXIT_FAILURE);
+    }
+    close(srvfd);
     return -1;
   }
 
@@ -237,13 +330,42 @@ serve_sh(uint16_t port, int notify_user) {
     return -1;
   }
 
+  fcntl(srvfd, F_SETFL, fcntl(srvfd, F_GETFL, 0) | O_NONBLOCK);
+
+  int stale = 0;
+
   while(1) {
+    struct pollfd pfd = { .fd = srvfd, .events = POLLIN };
+    int ready = poll(&pfd, 1, 1000);
+
+    if(!ready) {
+      stale = 0;
+    }
+    if(resumed_from_suspend()) {
+      LOG_PUTS("the system resumed, opening a new listener");
+      break;
+    }
+    if(ready > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+      LOG_PUTS("the listener was lost, opening a new one");
+      break;
+    }
+
     addr_len = sizeof(client_addr);
     if((connfd = accept(srvfd, (struct sockaddr *)&client_addr, &addr_len))
        < 0) {
+      if(errno == EINTR || errno == ECONNABORTED || errno == EAGAIN
+         || errno == EWOULDBLOCK) {
+        if(ready != 0 && ++stale >= 5) {
+          LOG_PUTS("the listener went stale, opening a new one");
+          break;
+        }
+        continue;
+      }
       LOG_PERROR("accept");
       break;
     }
+    stale = 0;
+    fcntl(connfd, F_SETFL, fcntl(connfd, F_GETFL, 0) & ~O_NONBLOCK);
     LOG_PRINTF("serve_sh: accepted connfd %d\n", connfd);
 
     optval = 1;
@@ -261,11 +383,17 @@ serve_sh(uint16_t port, int notify_user) {
     }
 
     LOG_PRINTF("serve_sh: calling elfldr_spawn\n");
+    for(int attempt = 1; attempt <= 3; attempt++) {
 #if defined(__ORBIS__)
-    elfldr_spawn_privileged(connfd, argv, sh_elf, sh_elf_len);
+      pid = elfldr_spawn_privileged(connfd, argv, sh_elf, sh_elf_len);
 #else
-    elfldr_spawn(connfd, argv, sh_elf, sh_elf_len);
+      pid = elfldr_spawn(connfd, argv, sh_elf, sh_elf_len);
 #endif
+      if(pid >= 0) {
+        break;
+      }
+      LOG_PRINTF("serve_sh: spawn attempt %d failed, retrying\n", attempt);
+    }
     LOG_PRINTF("serve_sh: elfldr_spawn returned, closing connfd\n");
     close(connfd);
     while(waitpid(-1, NULL, WNOHANG) > 0) {
@@ -290,15 +418,13 @@ init_stdio(void) {
   close(fd);
 }
 
-/*
- * Launch shsrv.elf.
- */
 int
 main(void) {
   int notify_user = 1;
   int port = SHSRV_PORT;
 
   syscall(SYS_thr_set_name, -1, "shsrv.elf");
+  replace_old_instances();
   init_stdio();
 
   LOG_PRINTF("Shell server was compiled at %s %s\n", __DATE__, __TIME__);

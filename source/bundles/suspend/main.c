@@ -20,6 +20,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/wait.h>
 
 #include "builtin.h"
+#include "spawn.h"
 #include <elfldr.h>
 
 #include "suspend.elf.inc"
@@ -30,7 +31,7 @@ suspend_main(int argc, char **argv) {
   pid_t res;
   pid_t pid;
 
-  if((pid = elfldr_spawn(STDIN_FILENO, argv, suspend_elf, suspend_elf_len))
+  if((pid = shsrv_spawn(STDOUT_FILENO, argv, suspend_elf, suspend_elf_len))
      < 0) {
     return -1;
   }

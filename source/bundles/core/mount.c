@@ -26,7 +26,11 @@ along with this program; see the file COPYING. If not, see
 #include <sys/syscall.h>
 
 #include "_common.h"
+#include "log.h"
 
+/* Appends a name/value pair to the iovec array that nmount() expects. A NULL
+ * value yields an empty entry (boolean option). On allocation failure
+ * *iovlen is set to -1 so later calls become no-ops. */
 static void
 build_iovec(struct iovec **iov, int *iovlen, const char *name,
             const char *val) {
@@ -58,7 +62,7 @@ static char **
 split_string(char *line, char *delim) {
   int bufsize = 64;
   int position = 0;
-  char **tokens = calloc(bufsize, sizeof(char));
+  char **tokens = calloc(bufsize, sizeof(char *));
   char *token, **tokens_backup;
   char *state = 0;
 
@@ -147,8 +151,11 @@ _getmntinfo(struct statfs **bufp, int mode) {
   memset(buf, 0, size);
 
   if((size2 = syscall(SYS_getfsstat, buf, size, mode)) < 0) {
+    LOG_PERROR("getfsstat");
+    free(buf);
     return -1;
   }
+  LOG_PRINTF("[mount] getfsstat: %d of %d entries\n", size2, nitems);
 
   *bufp = buf;
 
@@ -160,7 +167,9 @@ print_mountpoints(void) {
   struct statfs *buf;
   int nitems;
 
-  if((nitems = _getmntinfo(&buf, MNT_WAIT)) < 0) {
+  LOG_PUTS("[mount] listing mount points");
+  if((nitems = _getmntinfo(&buf, MNT_NOWAIT)) < 0) {
+    LOG_PERROR("_getmntinfo");
     return -1;
   }
 

@@ -34,6 +34,7 @@ along with this program; see the file COPYING. If not, see
 #endif
 
 #include "builtin.h"
+#include "spawn.h"
 #include <elfldr.h>
 
 #include "libtelnet.h"
@@ -155,21 +156,29 @@ sh_waitpid(pid_t pid) {
   int status;
   pid_t res;
 
+  LOG_PRINTF("[sh] waiting for pid %d\n", (int)pid);
   if((res = waitpid(pid, &status, WUNTRACED)) < 0) {
+    LOG_PERROR("waitpid");
     perror("waitpid");
     return -1;
   }
 
   if(WIFEXITED(status)) {
+    LOG_PRINTF("[sh] pid %d exited with status %d\n", (int)pid,
+               WEXITSTATUS(status));
     return WEXITSTATUS(status);
   }
 
   if(WIFSIGNALED(status)) {
+    LOG_PRINTF("[sh] pid %d killed by signal %d (%s)\n", (int)pid,
+               WTERMSIG(status), strsignal(WTERMSIG(status)));
     puts(strsignal(WTERMSIG(status)));
     return -1;
   }
 
   if(WIFSTOPPED(status)) {
+    LOG_PRINTF("[sh] pid %d stopped by signal %d (%s)\n", (int)pid,
+               WSTOPSIG(status), strsignal(WSTOPSIG(status)));
     puts(strsignal(WSTOPSIG(status)));
   }
 
@@ -269,16 +278,34 @@ sh_execute(char **argv) {
     return -1;
   }
 
+  {
+    char line[256];
+    size_t used = 0;
+
+    line[0] = 0;
+    for(int i = 0; i < argc && used < sizeof(line) - 1; i++) {
+      used += snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
+                       argv[i]);
+    }
+    LOG_PRINTF("[sh] pid %d: run '%s' (argc=%d)\n", getpid(), line, argc);
+  }
+
   if((pid = builtin_cmd_run(argv[0], argc, argv)) >= 0) {
+    LOG_PRINTF("[sh] '%s': builtin started, pid=%d\n", argv[0], (int)pid);
     return pid;
   }
 
   if(!sh_which(argv[0], path) && (elf = sh_readfile(path, &elf_size))) {
-    pid = elfldr_spawn(STDIN_FILENO, argv, elf, elf_size);
+    LOG_PRINTF("[sh] '%s': not a builtin, spawning %s (%zu bytes)\n", argv[0],
+               path, elf_size);
+    pid = shsrv_spawn(STDOUT_FILENO, argv, elf, elf_size);
+    LOG_PRINTF("[sh] '%s': elfldr_spawn returned pid=%d errno=%d\n", argv[0],
+               (int)pid, errno);
     free(elf);
     return pid;
   }
 
+  LOG_PRINTF("[sh] '%s': command not found\n", argv[0]);
   fprintf(stderr, "%s: command not found\n", argv[0]);
 
   return -1;
@@ -349,6 +376,10 @@ sh_greet(void) {
   printf("\n");
 }
 
+/* Shell loop. Each command is split on "|;&"; for every stage stdout is
+ * redirected into a pipe (or the saved stdout for the last stage) and stdin
+ * is taken from the previous pipe. Stages run one at a time, so a pipe
+ * only carries what fits before the writer exits. */
 static void *
 sh_thread(void *ctx) {
   telnet_client_state_t *state = (telnet_client_state_t *)ctx;
@@ -510,6 +541,9 @@ sh_telnet_evt(telnet_t *telnet, telnet_event_t *ev, void *ctx) {
   }
 }
 
+/* Runs the telnet front end: stdin/stdout/stderr are replaced by pipes so
+ * the shell thread talks to them, and poll() shuttles bytes between the
+ * socket (through libtelnet) and those pipes. */
 int
 main(int argc, char **argv) {
   telnet_client_state_t state;
@@ -519,9 +553,12 @@ main(int argc, char **argv) {
   pthread_t trd;
   ssize_t len;
 
+  LOG_PRINTF("[sh] main entered (pid %d)\n", (int)getpid());
+
   setsid();
 
   state.remote_fd = dup(STDIN_FILENO);
+  LOG_PRINTF("[sh] remote fd %d\n", state.remote_fd);
 
   if(!(state.telnet
        = telnet_init(telopts, sh_telnet_evt, TELNET_FLAG_NVT_EOL, &state))) {
@@ -555,6 +592,7 @@ main(int argc, char **argv) {
   }
   setvbuf(stderr, NULL, _IONBF, 0);
 
+  LOG_PRINTF("[sh] starting the shell thread\n");
   pthread_create(&trd, NULL, sh_thread, &state);
 
   memset(pollfds, 0, sizeof(pollfds));

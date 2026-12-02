@@ -15,6 +15,7 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
@@ -47,8 +48,7 @@ along with this program; see the file COPYING. If not, see
 #define PSNOW_EBOOT "/system_ex/app/NPXS40106/eboot.bin"
 #define FAKE_PATH "/system_ex/app/FAKE00000"
 #else
-#define PSNOW_EBOOT "/_unconfirmed_/eboot.bin"
-#define FAKE_PATH "/_unconfirmed_"
+#define FAKE_PATH "/system_ex/app/FAKE00000"
 #endif
 
 #define IOVEC_ENTRY(x)                                                        \
@@ -56,144 +56,6 @@ along with this program; see the file COPYING. If not, see
 #define IOVEC_SIZE(x) (sizeof(x) / sizeof(struct iovec))
 
 #ifdef __PROSPERO__
-static int
-sys_ptrace(int request, pid_t pid, caddr_t addr, int data) {
-  uint8_t privcaps[16] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-                           0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
-  pid_t mypid = getpid();
-  uint8_t caps[16];
-  uint64_t authid;
-  int ret;
-
-  if(!(authid = kernel_get_ucred_authid(mypid))) {
-    return -1;
-  }
-  if(kernel_get_ucred_caps(mypid, caps)) {
-    return -1;
-  }
-
-  if(kernel_set_ucred_authid(mypid, 0x4800000000010003l)) {
-    return -1;
-  }
-  if(kernel_set_ucred_caps(mypid, privcaps)) {
-    return -1;
-  }
-
-  ret = (int)syscall(SYS_ptrace, request, pid, addr, data);
-
-  if(kernel_set_ucred_authid(mypid, authid)) {
-    return -1;
-  }
-  if(kernel_set_ucred_caps(mypid, caps)) {
-    return -1;
-  }
-
-  return ret;
-}
-#else
-static int
-sys_ptrace(int request, pid_t pid, caddr_t addr, int data) {
-  return ptrace(request, pid, addr, data);
-}
-#endif
-
-static int
-pt_follow_fork(pid_t pid) {
-  if(sys_ptrace(PT_FOLLOW_FORK, pid, NULL, 1) == -1) {
-    return -1;
-  }
-
-#ifdef PT_LWP_EVENTS
-  if(sys_ptrace(PT_LWP_EVENTS, pid, NULL, 1) == -1) {
-    return -1;
-  }
-#endif
-
-  return 0;
-}
-
-static int
-pt_follow_exec(pid_t pid) {
-#ifdef PT_LWP_EVENTS
-  if(sys_ptrace(PT_LWP_EVENTS, pid, NULL, 1) == -1) {
-    return -1;
-  }
-#endif
-
-  return 0;
-}
-
-static pid_t
-pt_await_child(pid_t pid) {
-  struct ptrace_lwpinfo lwpinfo;
-
-  memset(&lwpinfo, 0, sizeof(lwpinfo));
-  while(!(lwpinfo.pl_flags & PL_FLAG_FORKED)) {
-    if(waitpid(pid, NULL, 0) == -1) {
-      return -1;
-    }
-
-    if(sys_ptrace(PT_LWPINFO, pid, (caddr_t)&lwpinfo, sizeof(lwpinfo)) == -1) {
-      return -1;
-    }
-  }
-
-  if(waitpid(lwpinfo.pl_child_pid, NULL, 0) == -1) {
-    return -1;
-  }
-
-  return lwpinfo.pl_child_pid;
-}
-
-static int
-pt_await_exec(pid_t pid) {
-  struct ptrace_lwpinfo lwpinfo;
-
-  memset(&lwpinfo, 0, sizeof(lwpinfo));
-  while(!(lwpinfo.pl_flags & PL_FLAG_EXEC)) {
-    if(waitpid(pid, NULL, 0) == -1) {
-      return -1;
-    }
-
-    if(sys_ptrace(PT_LWPINFO, pid, (caddr_t)&lwpinfo, sizeof(lwpinfo)) == -1) {
-      return -1;
-    }
-  }
-
-  return 0;
-}
-
-static intptr_t
-pt_getargv(pid_t pid) {
-  const uint64_t args[6] = { 0 };
-  intptr_t faddr = pt_resolve(pid, "FJmglmTMdr4");
-  intptr_t result = 0;
-
-  if(!faddr || pt_call(pid, faddr, args, &result)) {
-    return 0;
-  }
-
-  return result;
-}
-
-static int
-pt_signal(pid_t pid, int signum, intptr_t handler) {
-  const uint64_t args[6] = { signum, handler };
-  intptr_t faddr = pt_resolve(pid, "VADc3MNQ3cM");
-  intptr_t result = 0;
-
-  if(!faddr || pt_call(pid, faddr, args, &result)) {
-    return -1;
-  }
-
-  return (int)result;
-}
-
-static void
-pt_perror(pid_t pid, const char *s) {
-  printf("%s: %s\n", s, strerror(pt_errno(pid)));
-}
-
 static const char param_json[]
     = "{\n"
       "  \"applicationCategoryType\": 0,\n"
@@ -209,6 +71,7 @@ static const char param_json[]
       "    }\n"
       "  }\n"
       "}\n";
+#endif
 
 typedef struct app_launch_ctx {
   uint32_t structsize;
@@ -247,6 +110,7 @@ destructor(void) {
   sceUserServiceTerminate();
 }
 
+#ifdef __PROSPERO__
 int
 remount_system_ex(void) {
   struct iovec iov[] = {
@@ -266,6 +130,7 @@ remount_system_ex(void) {
 
   return 0;
 }
+#endif
 
 static uint8_t *
 readfile(const char *path, size_t *size) {
@@ -316,6 +181,21 @@ readfile(const char *path, size_t *size) {
   return buf;
 }
 
+#ifndef __PROSPERO__
+static int
+fakeapp_create_if_missing(void) {
+  struct stat info;
+
+  if(stat(FAKE_PATH "/eboot.bin", &info)
+     || stat(FAKE_PATH "/sce_sys/param.sfo", &info)) {
+    puts("hbldr: the Homebrew Launcher app (FAKE00000) is not installed");
+    puts("hbldr: run websrv once, it installs the app");
+    return -1;
+  }
+
+  return 0;
+}
+#else
 static int
 fakeapp_create_if_missing(void) {
   struct stat info;
@@ -366,7 +246,10 @@ fakeapp_create_if_missing(void) {
   }
   return 0;
 }
+#endif
 
+/* Finds a process by thread name. Walks the sysctl kinfo_proc records using
+ * raw offsets (pid at 72, name at 447); each record starts with its size. */
 static pid_t
 find_pid(const char *name) {
   int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
@@ -392,11 +275,13 @@ find_pid(const char *name) {
   }
 
   for(uint8_t *ptr = buf; ptr < (buf + buf_size);) {
-    struct kinfo_proc *ki = (struct kinfo_proc *)ptr;
-    ptr += ki->ki_structsize;
+    int ki_structsize = *(int *)ptr;
+    pid_t ki_pid = *(pid_t *)&ptr[72];
+    char *ki_tdname = (char *)&ptr[447];
 
-    if(!strcmp(name, ki->ki_tdname) && mypid != ki->ki_pid) {
-      pid = ki->ki_pid;
+    ptr += ki_structsize;
+    if(!strcmp(name, ki_tdname) && mypid != ki_pid) {
+      pid = ki_pid;
     }
   }
 
@@ -441,6 +326,27 @@ bigapp_launch_thread(void *args) {
   return 0;
 }
 
+static volatile pid_t g_traced_parent = -1;
+
+static void
+release_traced_parent(void) {
+  pid_t parent = g_traced_parent;
+
+  if(parent > 0) {
+    g_traced_parent = -1;
+    pt_detach(parent, 0);
+  }
+}
+
+static void
+on_terminate(int sig) {
+  release_traced_parent();
+  _exit(128 + sig);
+}
+
+/* Launches a dummy app through SceSysCore and catches the process it forks,
+ * stopping it at exec before its code runs. The launch call blocks, hence
+ * the separate thread. */
 static pid_t
 bigapp_launch(uint32_t user_id, char **argv) {
   app_launch_ctx_t ctx = { .user_id = user_id, .argv = argv };
@@ -457,6 +363,12 @@ bigapp_launch(uint32_t user_id, char **argv) {
     perror("pt_attach");
     return -1;
   }
+
+  g_traced_parent = parent;
+  atexit(release_traced_parent);
+  signal(SIGTERM, on_terminate);
+  signal(SIGINT, on_terminate);
+  signal(SIGHUP, on_terminate);
 
   if(pt_follow_fork(parent) < 0) {
     perror("pt_follow_fork");
@@ -477,6 +389,7 @@ bigapp_launch(uint32_t user_id, char **argv) {
     return -1;
   }
 
+  g_traced_parent = -1;
   if(pt_detach(parent, 0) < 0) {
     perror("pt_detach");
     return -1;
@@ -500,11 +413,17 @@ bigapp_launch(uint32_t user_id, char **argv) {
     return -1;
   }
 
+#ifdef __PROSPERO__
   pthread_join(trd, 0);
+#else
+  pthread_detach(trd);
+#endif
 
   return child;
 }
 
+/* Runs the app to its entry point, loads the ELF over it, gives it our stdio
+ * and points it at the new entry. */
 static int
 bigapp_replace(pid_t pid, uint8_t *elf, char *progname, intptr_t *baseaddr) {
   uint8_t int3instr = 0xcc;
@@ -522,7 +441,9 @@ bigapp_replace(pid_t pid, uint8_t *elf, char *progname, intptr_t *baseaddr) {
     puts("kernel_dynlib_entry_addr failed");
     return -1;
   }
+#ifdef __PROSPERO__
   brkpoint += 58;
+#endif
 
   if(kernel_mprotect(pid, brkpoint, PAGE_SIZE,
                      PROT_READ | PROT_WRITE | PROT_EXEC)) {
@@ -673,12 +594,6 @@ main(int argc, char **argv) {
     return -1;
   }
 
-#ifndef __PROSPERO__
-  puts("hbldr: no confirmed fake big-app target for this console yet");
-  puts("hbldr: see PSNOW_EBOOT/FAKE_PATH in hbldr.c");
-  return -1;
-#endif
-
   dbg = !strcmp(argv[0], "hbdbg");
 
   if(which(argv[1], filename)) {
@@ -696,6 +611,7 @@ main(int argc, char **argv) {
   }
 
   if(fakeapp_create_if_missing()) {
+#ifdef __PROSPERO__
     if(remount_system_ex()) {
       return -1;
     }
@@ -703,6 +619,9 @@ main(int argc, char **argv) {
       perror("fakeapp_create_if_missing");
       return -1;
     }
+#else
+    return -1;
+#endif
   }
 
   if(sceUserServiceGetForegroundUser(&user_id)) {
@@ -725,8 +644,13 @@ main(int argc, char **argv) {
     return -1;
   }
 
+#ifdef __PROSPERO__
   kernel_set_proc_rootdir(pid, kernel_get_root_vnode());
   kernel_set_proc_jaildir(pid, 0);
+#else
+  kernel_set_proc_rootdir(pid, KERNEL_ADDRESS_ROOTVNODE);
+  kernel_set_proc_jaildir(pid, KERNEL_ADDRESS_ROOTVNODE);
+#endif
 
   if(bigapp_replace(pid, elf, argv[1], &baseaddr)) {
     pt_detach(pid, SIGKILL);
@@ -742,13 +666,13 @@ main(int argc, char **argv) {
 
     puts("Process is waiting for a debugger.");
     puts(
-        "Launch ps5-payload-gdbsrv and connect with gdb remotely as follows:");
+        "Launch gdbsrv and connect with gdb remotely as follows:");
     puts("");
-    printf("export PS5_HOST=ps5\n");
+    printf("export CONSOLE_HOST=console\n");
     printf("export HOMEBREW=%s\n", argv[1]);
     printf("gdb-multiarch \\\n");
     printf("    -ex \"set architecture i386:x86-64\" \\\n");
-    printf("    -ex \"target extended-remote $PS5_HOST:2159\" \\\n");
+    printf("    -ex \"target extended-remote $CONSOLE_HOST:2159\" \\\n");
     printf("    -ex \"attach %d\" \\\n", pid);
     printf("    -ex \"add-symbol-file $HOMEBREW -readnow -o 0x%lx\"\n",
            baseaddr);

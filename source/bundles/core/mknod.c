@@ -39,6 +39,20 @@ mknod_main(int argc, char **argv) {
     return -1;
   }
 
+  if(strcmp(argv[2], "p") == 0) {
+    if(mkfifo(argv[1], mode) < 0) {
+      perror(argv[1]);
+      return 1;
+    }
+    return 0;
+  }
+
+  if(argc < 5) {
+    fprintf(stderr, "usage: %s <name> b|c <major> <minor> | <name> p\n",
+            argv[0]);
+    return 1;
+  }
+
   if(strcmp(argv[2], "b") == 0) {
     mode |= S_IFBLK;
   } else if(strcmp(argv[2], "c") == 0) {

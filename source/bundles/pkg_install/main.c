@@ -20,6 +20,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/wait.h>
 
 #include "builtin.h"
+#include "spawn.h"
 #include <elfldr.h>
 
 #include "pkg_install.elf.inc"
@@ -31,7 +32,7 @@ pkg_install_main(int argc, char **argv) {
   pid_t pid;
 
   if((pid
-      = elfldr_spawn(STDIN_FILENO, argv, pkg_install_elf, pkg_install_elf_len))
+      = shsrv_spawn(STDOUT_FILENO, argv, pkg_install_elf, pkg_install_elf_len))
      < 0) {
     return -1;
   }

@@ -59,9 +59,6 @@ ln_main(int argc, char **argv) {
   }
   r = 0;
 
-  /*
-   * soft link
-   */
   if(argv[1][0] == '-') {
     if(strcmp(argv[1], "-s")) {
       fprintf(stderr, "Unknown option\n");

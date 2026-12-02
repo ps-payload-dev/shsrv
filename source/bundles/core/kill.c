@@ -33,13 +33,26 @@ static const char *const sigtab[]
 
 static int
 parse_sig(const char *s) {
-  for(int i = 1; i < sizeof(sigtab); i++) {
+  if(isdigit((unsigned char)s[0])) {
+    char *end = NULL;
+    long n = strtol(s, &end, 10);
+
+    return (*end || n < 0 || n >= (long)(sizeof(sigtab) / sizeof(sigtab[0])))
+               ? -1
+               : (int)n;
+  }
+
+  if(!strncmp(s, "SIG", 3)) {
+    s += 3;
+  }
+
+  for(int i = 1; i < (int)(sizeof(sigtab) / sizeof(sigtab[0])); i++) {
     if(!strcmp(s, sigtab[i])) {
       return i;
     }
   }
 
-  return atoi(s);
+  return -1;
 }
 
 static int
@@ -56,6 +69,13 @@ kill_main(int argc, char **argv) {
   int sig = SIGTERM;
   int c;
 
+  if(argc > 2 && argv[1][0] == '-' && argv[1][1] && strcmp(argv[1], "-s")) {
+    sig = parse_sig(argv[1] + 1);
+    argv[1] = argv[0];
+    argv++;
+    argc--;
+  }
+
   while((c = getopt(argc, argv, "s:")) != -1) {
     switch(c) {
       case 's':
@@ -64,8 +84,8 @@ kill_main(int argc, char **argv) {
     }
   }
 
-  if(optind >= argc || !ispid(argv[optind]) || !sig) {
-    printf("usage: %s [-s signum] <pid>\n", argv[0]);
+  if(optind >= argc || !ispid(argv[optind]) || sig < 0) {
+    printf("usage: %s [-s signum | -signum] <pid>\n", argv[0]);
     return EXIT_FAILURE;
   }
 

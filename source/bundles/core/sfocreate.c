@@ -64,6 +64,9 @@ keyval_store_insert(keyval_t *kv) {
   count += 1;
 }
 
+/* Writes the SFO: header, entry table, key table, then data table. Entry
+ * offsets are relative to the key/data tables, whose file offsets sit in the
+ * header. Keys are already sorted by insert, as the format requires. */
 static void
 keyval_store_emit(FILE *fp) {
   size_t keys_offset = 0;
@@ -205,12 +208,14 @@ sfocreate_main(int argc, char **argv) {
                 optarg ? "Malformed" : "Missing");
         return -1;
       }
+      i++;
     } else if(sscanf(argv[i], "-s%u", &size) == 1) {
       if(!optarg || keyval_parse_string(optarg, size)) {
         fprintf(stderr, "%s string key-value pair\n",
                 optarg ? "Malformed" : "Missing");
         return -1;
       }
+      i++;
     } else {
       fprintf(stderr, "Invalid option %s\n", argv[i]);
       return -1;
@@ -229,6 +234,7 @@ sfocreate_main(int argc, char **argv) {
   keyval_store_emit(fp);
 
   if(filename) {
+    fclose(fp);
     free(filename);
   }
 

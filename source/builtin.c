@@ -22,6 +22,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/syscall.h>
 
 #include "builtin.h"
+#include "log.h"
 
 #define MB(x) (x * 0x100000)
 
@@ -86,6 +87,9 @@ builtin_cmd_help(int argc, char **argv) {
   return 0;
 }
 
+/* Runs in the rfork'd child, which starts with an empty fd table (RFCFDG).
+ * Stdio is taken from the parent with sys_rdup (603, needs uid 0) before the
+ * command runs. */
 static int
 builtin_cmd_rfork_func(void *ctx) {
   cmd_with_args_t *args = (cmd_with_args_t *)ctx;
@@ -103,7 +107,9 @@ builtin_cmd_rfork_func(void *ctx) {
   dup2(syscall(0x25b, ppid, STDOUT_FILENO), STDOUT_FILENO);
   dup2(syscall(0x25b, ppid, STDERR_FILENO), STDERR_FILENO);
 
-  return args->cmd(args->argc, args->argv);
+  int rc = args->cmd(args->argc, args->argv);
+  LOG_PRINTF("[builtin] %s: finished rc=%d\n", args->argv[0], rc);
+  return rc;
 }
 
 static pid_t
@@ -125,6 +131,7 @@ builtin_cmd_rfork(builtin_cmd_t *cmd, int argc, char **argv) {
     perror("rfork_thread");
   }
 
+  LOG_PRINTF("[builtin] %s: rfork pid=%d\n", argv[0], (int)pid);
   free(stack);
 
   return pid;
@@ -162,10 +169,12 @@ builtin_cmd_run(const char *name, int argc, char **argv) {
     return -1;
   }
 
+  LOG_PRINTF("[builtin] %s: %s\n", name, item->fork ? "rfork" : "in-process");
   if(item->fork) {
     return builtin_cmd_rfork(item->cmd, argc, argv);
   }
 
   item->cmd(argc, argv);
+  LOG_PRINTF("[builtin] %s: returned\n", name);
   return 0;
 }

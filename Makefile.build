@@ -29,8 +29,8 @@ CORE_LIB := $(OBJ_DIR)/bundles/core/lib.a
 NESTED := http_get launch suspend hbldr pkg_install
 NESTED_LIBS := $(foreach b,$(NESTED),$(OBJ_DIR)/bundles/$(b)/lib.a)
 
-LDADD_http_get := -lkernel_sys -lSceNet -lSceSsl -lSceHttp
-LDADD_launch := -lSceSystemService -lSceUserService
+LDADD_http_get := -lkernel_sys -lSceNet -lSceNetCtl -lSceSsl -lSceHttp
+LDADD_launch := -lkernel -lSceSystemService -lSceUserService
 LDADD_suspend := -lSceSystemService
 LDADD_hbldr := -lkernel_sys -lSceSystemService -lSceUserService
 LDADD_pkg_install := -lSceIpmi -lSceAppInstUtil
@@ -78,8 +78,8 @@ $$(OBJ_DIR)/bundles/$(1)/lib.a: $$(OBJ_DIR)/bundles/$(1)/main.o
 endef
 $(foreach b,$(NESTED),$(eval $(call NESTED_RULES,$(b))))
 
-$(SH): $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o $(CORE_LIB) $(NESTED_LIBS) $(ELFLDR) $(PTRACE)
-	$(CC) -lkernel_sys -o $@ $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o \
+$(SH): $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o $(OBJ_DIR)/spawn.o $(CORE_LIB) $(NESTED_LIBS) $(ELFLDR) $(PTRACE)
+	$(CC) -lkernel_sys -o $@ $(OBJ_DIR)/sh.o $(OBJ_DIR)/builtin.o $(OBJ_DIR)/libtelnet.o $(OBJ_DIR)/spawn.o \
 	      $(foreach l,$(CORE_LIB) $(NESTED_LIBS),-Wl,--whole-archive $(l)) \
 	      $(ELFLDR) $(PTRACE)
 

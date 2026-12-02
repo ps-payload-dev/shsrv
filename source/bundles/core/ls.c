@@ -66,22 +66,28 @@ ls_main(int argc, char **argv) {
   DIR *dir;
   char *p;
 
-  if(argc <= 1) {
+  int first = 1;
+  while(first < argc && argv[first][0] == '-' && argv[first][1]) {
+    first++;
+  }
+
+  if(first >= argc) {
     p = libcore_getcwd();
   } else {
-    p = argv[1];
+    p = argv[first];
   }
 
   p = libcore_abspath(p);
 
   if(!(dir = opendir(p))) {
-    perror(argv[0]);
+    perror(first < argc ? argv[first] : argv[0]);
+    free(p);
     return -1;
   }
 
   while((ent = readdir(dir))) {
     snprintf(buf, sizeof(buf), "%s/%s", p, ent->d_name);
-    if(stat(buf, &statbuf) != 0) {
+    if(lstat(buf, &statbuf) != 0) {
       perror(buf);
       continue;
     }
