@@ -14,7 +14,6 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -29,41 +28,39 @@ along with this program; see the file COPYING. If not, see
 
 #include "log.h"
 
-int sceNetInit();
-int sceNetPoolCreate(const char *, int, int);
-int sceNetPoolDestroy(int);
-
-int sceSslInit(size_t);
-int sceSslTerm(int);
-
-int sceHttpInit(int, int, size_t);
-int sceHttpTerm(int);
-
 typedef struct ssl_data {
   char *ptr;
   size_t size;
 } ssl_data_t;
 
+#ifdef __PROSPERO__
+int sceNetInit();
+int sceNetPoolCreate(const char *, int, int);
+int sceNetPoolDestroy(int);
+int sceSslInit(size_t);
+int sceSslTerm(int);
+int sceHttpInit(int, int, size_t);
+int sceHttpTerm(int);
 int sceHttpsLoadCert(int, int, const ssl_data_t **, const ssl_data_t *,
                      const ssl_data_t *);
-
+int sceHttpsSetSslCallback(int, void *, void *);
 int sceHttpCreateTemplate(int, const char *, int, int);
 int sceHttpDeleteTemplate(int);
-
 int sceHttpCreateConnectionWithURL(int, const char *, int);
 int sceHttpDeleteConnection(int);
-
 int sceHttpCreateRequestWithURL(int, int, const char *, uint64_t);
 int sceHttpDeleteRequest(int);
-
 int sceHttpSetResolveTimeOut(int, uint32_t);
 int sceHttpSetConnectTimeOut(int, uint32_t);
 int sceHttpSetSendTimeOut(int, uint32_t);
 int sceHttpSetRecvTimeOut(int, uint32_t);
-
 int sceHttpSendRequest(int, const void *, size_t);
 int sceHttpGetStatusCode(int, int *);
 int sceHttpReadData(int, void *, size_t);
+#else
+int sceSysmoduleLoadModuleInternal(uint32_t);
+int sceKernelDlsym(int, const char *, void **);
+#endif
 
 #define SCE_HTTP_VERSION_1_1 2
 #define SCE_HTTP_METHOD_GET 0
@@ -75,7 +72,33 @@ int sceHttpReadData(int, void *, size_t);
 
 #include "roots.inc"
 
-static ssl_data_t g_roots[2];
+typedef struct http_api {
+  int (*net_init)(void);
+  int (*net_pool_create)(const char *, int, int);
+  int (*net_pool_destroy)(int);
+  int (*ssl_init)(size_t);
+  int (*ssl_term)(int);
+  int (*http_init)(int, int, size_t);
+  int (*http_term)(int);
+  int (*load_cert)(int, int, const ssl_data_t **, const ssl_data_t *,
+                   const ssl_data_t *);
+  int (*set_ssl_callback)(int, void *, void *);
+  int (*create_template)(int, const char *, int, int);
+  int (*delete_template)(int);
+  int (*create_connection)(int, const char *, int);
+  int (*delete_connection)(int);
+  int (*create_request)(int, int, const char *, uint64_t);
+  int (*delete_request)(int);
+  int (*set_resolve_timeout)(int, uint32_t);
+  int (*set_connect_timeout)(int, uint32_t);
+  int (*set_send_timeout)(int, uint32_t);
+  int (*set_recv_timeout)(int, uint32_t);
+  int (*send_request)(int, const void *, size_t);
+  int (*get_status)(int, int *);
+  int (*read_data)(int, void *, size_t);
+} http_api_t;
+
+static http_api_t api;
 static int g_libnetMemId = -1;
 static int g_libsslCtxId = -1;
 static int g_libhttpCtxId = -1;
@@ -93,61 +116,257 @@ http_step(const char *what, int ret) {
   return ret;
 }
 
-/* Brings up net, ssl and http contexts in the order the SCE libraries
- * require, each feeding the next. Root certs are loaded only for https.
- * http_fini() tears the same ids down in reverse. */
+#ifndef __PROSPERO__
+static void *
+http_find(const char *name) {
+  void *addr = 0;
+
+  for(int handle = 1; handle < 200; handle++) {
+    sceKernelDlsym(handle, name, &addr);
+    if(addr) {
+      return addr;
+    }
+  }
+
+  return 0;
+}
+#endif
+
+/* Fills the function table. On PS4 the Net, NetCtl, Ssl and Http libraries
+ * must be brought in by the system module loader: linking against their stubs
+ * leaves libSceSsl unloaded in this process and every https request fails with
+ * an invalid SSL id. The symbols are then looked up in whichever loaded module
+ * has them. PS5 links the libraries directly. */
 static int
-http_init(const char *agent, const char *url) {
-  if(http_step("sceNetInit", sceNetInit()) < 0) {
+http_load_api(void) {
+#ifdef __PROSPERO__
+  api.net_init = sceNetInit;
+  api.net_pool_create = sceNetPoolCreate;
+  api.net_pool_destroy = sceNetPoolDestroy;
+  api.ssl_init = sceSslInit;
+  api.ssl_term = sceSslTerm;
+  api.http_init = sceHttpInit;
+  api.http_term = sceHttpTerm;
+  api.load_cert = sceHttpsLoadCert;
+  api.set_ssl_callback = sceHttpsSetSslCallback;
+  api.create_template = sceHttpCreateTemplate;
+  api.delete_template = sceHttpDeleteTemplate;
+  api.create_connection = sceHttpCreateConnectionWithURL;
+  api.delete_connection = sceHttpDeleteConnection;
+  api.create_request = sceHttpCreateRequestWithURL;
+  api.delete_request = sceHttpDeleteRequest;
+  api.set_resolve_timeout = sceHttpSetResolveTimeOut;
+  api.set_connect_timeout = sceHttpSetConnectTimeOut;
+  api.set_send_timeout = sceHttpSetSendTimeOut;
+  api.set_recv_timeout = sceHttpSetRecvTimeOut;
+  api.send_request = sceHttpSendRequest;
+  api.get_status = sceHttpGetStatusCode;
+  api.read_data = sceHttpReadData;
+
+  return 0;
+#else
+  static const uint32_t modules[] = { 0x8000001c, 0x80000009, 0x8000000b,
+                                      0x8000000a };
+
+  for(size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); i++) {
+    if(sceSysmoduleLoadModuleInternal(modules[i])) {
+      printf("sysmodule 0x%x did not load\n", modules[i]);
+    }
+  }
+
+#define REQUIRE(field, name)                                                  \
+  do {                                                                        \
+    *(void **)&api.field = http_find(name);                                   \
+    if(!api.field) {                                                          \
+      printf("%s is missing\n", name);                                        \
+      return -1;                                                              \
+    }                                                                         \
+  } while(0)
+
+  REQUIRE(net_init, "sceNetInit");
+  REQUIRE(net_pool_create, "sceNetPoolCreate");
+  REQUIRE(net_pool_destroy, "sceNetPoolDestroy");
+  REQUIRE(ssl_init, "sceSslInit");
+  REQUIRE(ssl_term, "sceSslTerm");
+  REQUIRE(http_init, "sceHttpInit");
+  REQUIRE(http_term, "sceHttpTerm");
+  REQUIRE(load_cert, "sceHttpsLoadCert");
+  REQUIRE(set_ssl_callback, "sceHttpsSetSslCallback");
+  REQUIRE(create_template, "sceHttpCreateTemplate");
+  REQUIRE(delete_template, "sceHttpDeleteTemplate");
+  REQUIRE(create_connection, "sceHttpCreateConnectionWithURL");
+  REQUIRE(delete_connection, "sceHttpDeleteConnection");
+  REQUIRE(create_request, "sceHttpCreateRequestWithURL");
+  REQUIRE(delete_request, "sceHttpDeleteRequest");
+  REQUIRE(set_resolve_timeout, "sceHttpSetResolveTimeOut");
+  REQUIRE(set_connect_timeout, "sceHttpSetConnectTimeOut");
+  REQUIRE(set_send_timeout, "sceHttpSetSendTimeOut");
+  REQUIRE(set_recv_timeout, "sceHttpSetRecvTimeOut");
+  REQUIRE(send_request, "sceHttpSendRequest");
+  REQUIRE(get_status, "sceHttpGetStatusCode");
+  REQUIRE(read_data, "sceHttpReadData");
+#undef REQUIRE
+
+  return 0;
+#endif
+}
+
+/* The SSL library only accepts root certificates as PEM text, while roots.inc
+ * keeps them as DER. Wraps the DER in base64 with 64-column lines and the
+ * BEGIN/END CERTIFICATE markers. The result is not NUL terminated. */
+static char *
+der_to_pem(const uint8_t *der, size_t len, size_t *pem_len) {
+  static const char alphabet[]
+      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static const char head[] = "-----BEGIN CERTIFICATE-----\n";
+  static const char tail[] = "-----END CERTIFICATE-----\n";
+  size_t b64 = (len + 2) / 3 * 4;
+  char *pem = malloc(sizeof(head) + b64 + b64 / 64 + 2 + sizeof(tail));
+  char *p = pem;
+  int col = 0;
+
+  if(!pem) {
+    return 0;
+  }
+
+  memcpy(p, head, sizeof(head) - 1);
+  p += sizeof(head) - 1;
+
+  for(size_t i = 0; i < len; i += 3) {
+    uint32_t v = (uint32_t)der[i] << 16;
+    char out[4];
+
+    if(i + 1 < len) {
+      v |= (uint32_t)der[i + 1] << 8;
+    }
+    if(i + 2 < len) {
+      v |= der[i + 2];
+    }
+
+    out[0] = alphabet[(v >> 18) & 63];
+    out[1] = alphabet[(v >> 12) & 63];
+    out[2] = i + 1 < len ? alphabet[(v >> 6) & 63] : '=';
+    out[3] = i + 2 < len ? alphabet[v & 63] : '=';
+
+    for(int k = 0; k < 4; k++) {
+      *p++ = out[k];
+      if(++col == 64) {
+        *p++ = '\n';
+        col = 0;
+      }
+    }
+  }
+
+  if(col) {
+    *p++ = '\n';
+  }
+  memcpy(p, tail, sizeof(tail) - 1);
+  p += sizeof(tail) - 1;
+  *pem_len = p - pem;
+
+  return pem;
+}
+
+static int
+http_ssl_callback(void) {
+  return 0;
+}
+
+/* Trusts the bundled roots so https certificates are really verified. */
+static int
+http_trust_roots(void) {
+  static const struct {
+    const uint8_t *der;
+    size_t len;
+  } roots[] = {
+    { ISRG_ROOT_X1, sizeof(ISRG_ROOT_X1) },
+    { ISRG_ROOT_X2, sizeof(ISRG_ROOT_X2) },
+  };
+  const size_t count = sizeof(roots) / sizeof(roots[0]);
+  const ssl_data_t *list[sizeof(roots) / sizeof(roots[0])];
+  ssl_data_t data[sizeof(roots) / sizeof(roots[0])];
+  int ret;
+
+  for(size_t i = 0; i < count; i++) {
+    if(!(data[i].ptr = der_to_pem(roots[i].der, roots[i].len, &data[i].size))) {
+      for(size_t j = 0; j < i; j++) {
+        free(data[j].ptr);
+      }
+      return -1;
+    }
+    list[i] = &data[i];
+  }
+
+  ret = http_step("sceHttpsLoadCert",
+                  api.load_cert(g_libhttpCtxId, (int)count, list, NULL, NULL));
+  for(size_t i = 0; i < count; i++) {
+    free(data[i].ptr);
+  }
+
+  return ret;
+}
+
+/* Brings up net, ssl and http contexts in the order the SCE libraries
+ * require, each feeding the next. For https the bundled roots are trusted, or
+ * with insecure set the certificate check is turned off. http_fini() tears the
+ * same ids down in reverse. */
+static int
+http_init(const char *agent, const char *url, int insecure) {
+  int https = !strncmp(url, "https:", 6);
+
+  if(http_load_api()) {
     return -1;
   }
 
-  g_libnetMemId = sceNetPoolCreate("http_get", 64 * 1024, 0);
+  if(http_step("sceNetInit", api.net_init()) < 0) {
+    return -1;
+  }
+
+  g_libnetMemId = api.net_pool_create("http_get", 128 * 1024, 0);
   if(http_step("sceNetPoolCreate", g_libnetMemId) < 0) {
     return -1;
   }
 
-  g_libsslCtxId = sceSslInit(512 * 1024);
+  g_libsslCtxId = api.ssl_init(512 * 1024);
   if(http_step("sceSslInit", g_libsslCtxId) < 0) {
     return -1;
   }
 
-  g_libhttpCtxId = sceHttpInit(g_libnetMemId, g_libsslCtxId, 256 * 1024);
+  g_libhttpCtxId = api.http_init(g_libnetMemId, g_libsslCtxId, 512 * 1024);
   if(http_step("sceHttpInit", g_libhttpCtxId) < 0) {
     return -1;
   }
 
-  g_roots[0].ptr = (char *)ISRG_ROOT_X1;
-  g_roots[0].size = sizeof(ISRG_ROOT_X1);
-  g_roots[1].ptr = (char *)ISRG_ROOT_X2;
-  g_roots[1].size = sizeof(ISRG_ROOT_X2);
-
-  const ssl_data_t *roots[2] = { &g_roots[0], &g_roots[1] };
-
-  if(!strncmp(url, "https:", 6)) {
-    http_step("sceHttpsLoadCert",
-              sceHttpsLoadCert(g_libhttpCtxId, 2, roots, NULL, NULL));
+  if(https && !insecure && http_trust_roots() < 0) {
+    return -1;
   }
 
-  g_tmplId = sceHttpCreateTemplate(g_libhttpCtxId, agent, SCE_HTTP_VERSION_1_1, 1);
+  g_tmplId = api.create_template(g_libhttpCtxId, agent, SCE_HTTP_VERSION_1_1, 1);
   if(http_step("sceHttpCreateTemplate", g_tmplId) < 0) {
     return -1;
   }
 
-  g_connId = sceHttpCreateConnectionWithURL(g_tmplId, url, 0);
+  if(https && insecure
+     && http_step("sceHttpsSetSslCallback",
+                  api.set_ssl_callback(g_tmplId, http_ssl_callback, 0))
+            < 0) {
+    return -1;
+  }
+
+  g_connId = api.create_connection(g_tmplId, url, 0);
   if(http_step("sceHttpCreateConnectionWithURL", g_connId) < 0) {
     return -1;
   }
 
-  g_reqId = sceHttpCreateRequestWithURL(g_connId, SCE_HTTP_METHOD_GET, url, 0);
+  g_reqId = api.create_request(g_connId, SCE_HTTP_METHOD_GET, url, 0);
   if(http_step("sceHttpCreateRequestWithURL", g_reqId) < 0) {
     return -1;
   }
 
-  sceHttpSetResolveTimeOut(g_reqId, HTTP_RESOLVE_TIMEOUT_US);
-  sceHttpSetConnectTimeOut(g_reqId, HTTP_CONNECT_TIMEOUT_US);
-  sceHttpSetSendTimeOut(g_reqId, HTTP_SEND_TIMEOUT_US);
-  sceHttpSetRecvTimeOut(g_reqId, HTTP_RECV_TIMEOUT_US);
+  api.set_resolve_timeout(g_reqId, HTTP_RESOLVE_TIMEOUT_US);
+  api.set_connect_timeout(g_reqId, HTTP_CONNECT_TIMEOUT_US);
+  api.set_send_timeout(g_reqId, HTTP_SEND_TIMEOUT_US);
+  api.set_recv_timeout(g_reqId, HTTP_RECV_TIMEOUT_US);
 
   return 0;
 }
@@ -158,18 +377,16 @@ http_get(int outfd) {
   int length = -1;
   int status = -1;
 
-  if(http_step("sceHttpSendRequest", sceHttpSendRequest(g_reqId, NULL, 0))
-     < 0) {
+  if(http_step("sceHttpSendRequest", api.send_request(g_reqId, NULL, 0)) < 0) {
     return -1;
   }
 
-  if(http_step("sceHttpGetStatusCode", sceHttpGetStatusCode(g_reqId, &status))
-     < 0) {
+  if(http_step("sceHttpGetStatusCode", api.get_status(g_reqId, &status)) < 0) {
     return -1;
   }
 
   if(status == 200) {
-    while((length = sceHttpReadData(g_reqId, buf, sizeof(buf) - 1)) > 0) {
+    while((length = api.read_data(g_reqId, buf, sizeof(buf) - 1)) > 0) {
       if(write(outfd, buf, length) != length) {
         perror("write");
         return -1;
@@ -184,34 +401,39 @@ http_get(int outfd) {
 
 static void
 http_fini(void) {
+  if(!api.http_term) {
+    return;
+  }
+
   if(g_reqId >= 0) {
-    sceHttpDeleteRequest(g_reqId);
+    api.delete_request(g_reqId);
   }
 
   if(g_connId >= 0) {
-    sceHttpDeleteConnection(g_connId);
+    api.delete_connection(g_connId);
   }
 
   if(g_tmplId >= 0) {
-    sceHttpDeleteTemplate(g_tmplId);
+    api.delete_template(g_tmplId);
   }
 
   if(g_libhttpCtxId >= 0) {
-    sceHttpTerm(g_libhttpCtxId);
+    api.http_term(g_libhttpCtxId);
   }
 
   if(g_libsslCtxId >= 0) {
-    sceSslTerm(g_libsslCtxId);
+    api.ssl_term(g_libsslCtxId);
   }
 
   if(g_libnetMemId >= 0) {
-    sceNetPoolDestroy(g_libnetMemId);
+    api.net_pool_destroy(g_libnetMemId);
   }
 }
 
 static void
 http_usage(const char *cmd) {
-  printf("usage: %s [-o PATH] <URL>\n", cmd);
+  printf("usage: %s [-k] [-o PATH] <URL>\n", cmd);
+  printf("  -k  do not verify the https certificate\n");
 }
 
 static char *
@@ -228,6 +450,7 @@ abspath(const char *relpath) {
 int
 main(int argc, char **argv) {
   int fdout = STDOUT_FILENO;
+  int insecure = 0;
   char *path = NULL;
   int error = 0;
   int c;
@@ -237,8 +460,11 @@ main(int argc, char **argv) {
     return 1;
   }
 
-  while((c = getopt(argc, argv, "o:")) != -1) {
+  while((c = getopt(argc, argv, "ko:")) != -1) {
     switch(c) {
+      case 'k':
+        insecure = 1;
+        break;
       case 'o':
         path = abspath(optarg);
         break;
@@ -260,7 +486,7 @@ main(int argc, char **argv) {
     return 1;
   }
 
-  if(!(error = http_init("http_get/1.0", argv[optind]))) {
+  if(!(error = http_init("http_get/1.0", argv[optind], insecure))) {
     error = http_get(fdout);
   }
 

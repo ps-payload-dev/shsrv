@@ -29,7 +29,11 @@ CORE_LIB := $(OBJ_DIR)/bundles/core/lib.a
 NESTED := http_get launch suspend hbldr pkg_install
 NESTED_LIBS := $(foreach b,$(NESTED),$(OBJ_DIR)/bundles/$(b)/lib.a)
 
+ifeq ($(PLATFORM),ps4)
+LDADD_http_get := -lkernel_sys -lSceSysmodule
+else
 LDADD_http_get := -lkernel_sys -lSceNet -lSceNetCtl -lSceSsl -lSceHttp
+endif
 LDADD_launch := -lkernel -lSceSystemService -lSceUserService
 LDADD_suspend := -lSceSystemService
 LDADD_hbldr := -lkernel_sys -lSceSystemService -lSceUserService
