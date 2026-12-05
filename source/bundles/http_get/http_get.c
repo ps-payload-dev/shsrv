@@ -126,7 +126,7 @@ http_init(const char *agent, const char *url) {
 
   if(!strncmp(url, "https:", 6)) {
     http_step("sceHttpsLoadCert",
-              sceHttpsLoadCert(g_libhttpCtxId, 2, roots, NULL, NULL));
+              sceHttpsLoadCert(g_libsslCtxId, 2, roots, NULL, NULL));
   }
 
   g_tmplId = sceHttpCreateTemplate(g_libhttpCtxId, agent, SCE_HTTP_VERSION_1_1, 1);
