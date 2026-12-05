@@ -448,9 +448,9 @@ http_fini(void) {
 
 static void
 http_usage(const char *cmd) {
-  printf("usage: %s [-k] [-c FILE] [-o PATH] <URL>\n", cmd);
-  printf("  -k  do not verify the https certificate\n");
-  printf("  -c  also trust the PEM certificates in FILE\n");
+  printf("usage: %s [-v] [-c FILE] [-o PATH] <URL>\n", cmd);
+  printf("  -v  verify the https certificate (default: not verified)\n");
+  printf("  -c  with -v, also trust the PEM certificates in FILE\n");
 }
 
 static char *
@@ -467,7 +467,7 @@ abspath(const char *relpath) {
 int
 main(int argc, char **argv) {
   int fdout = STDOUT_FILENO;
-  int insecure = 0;
+  int insecure = 1;
   char *extra_ca = NULL;
   char *path = NULL;
   int error = 0;
@@ -478,10 +478,13 @@ main(int argc, char **argv) {
     return 1;
   }
 
-  while((c = getopt(argc, argv, "kc:o:")) != -1) {
+  while((c = getopt(argc, argv, "kvc:o:")) != -1) {
     switch(c) {
       case 'k':
         insecure = 1;
+        break;
+      case 'v':
+        insecure = 0;
         break;
       case 'c':
         extra_ca = abspath(optarg);
