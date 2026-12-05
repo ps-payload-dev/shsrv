@@ -124,7 +124,7 @@ copy_to_same_device(const char *path, char *buf, size_t size) {
     return 0;
   }
   printf("Copying %s to %s (%lld bytes)\n", path, buf, (long long)st.st_size);
-  LOG_PRINTF("[pkg_install] copying %s to %s (%lld bytes)\n", path, buf,
+  LOG_PRINTF("copying %s to %s (%lld bytes)\n", path, buf,
              (long long)st.st_size);
 
   if((in = open(path, O_RDONLY)) < 0) {
@@ -183,21 +183,21 @@ main(int argc, char **argv) {
 
   if(sceAppInstUtilInitialize()) {
     puts("sceAppInstUtilInitialize failed");
-    LOG_PUTS("[pkg_install] sceAppInstUtilInitialize failed");
+    LOG_PUTS("sceAppInstUtilInitialize failed");
     return -1;
   }
 
   path = same_device_path(argv[1], buf, sizeof(buf));
-  LOG_PRINTF("[pkg_install] installing %s (as %s, %lld bytes)\n", argv[1], path,
+  LOG_PRINTF("installing %s (as %s, %lld bytes)\n", argv[1], path,
              (long long)st.st_size);
 
   result = sceAppInstUtilAppInstallPkg(path, 0);
-  LOG_PRINTF("[pkg_install] sceAppInstUtilAppInstallPkg: 0x%x\n", result);
+  LOG_PRINTF("sceAppInstUtilAppInstallPkg: 0x%x\n", result);
 
   if(result == EXDEV_RESULT
      && (path = copy_to_same_device(argv[1], buf, sizeof(buf)))) {
     result = sceAppInstUtilAppInstallPkg(path, 0);
-    LOG_PRINTF("[pkg_install] retry from %s: 0x%x\n", path, result);
+    LOG_PRINTF("retry from %s: 0x%x\n", path, result);
     unlink(path);
   }
 

@@ -590,7 +590,7 @@ main(int argc, char **argv) {
   int dbg;
 
   if(argc < 2) {
-    puts("usage: %s <FILENAME>");
+    printf("usage: %s <FILENAME>\n", argv[0]);
     return -1;
   }
 

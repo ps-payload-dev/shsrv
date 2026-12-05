@@ -155,7 +155,7 @@ _getmntinfo(struct statfs **bufp, int mode) {
     free(buf);
     return -1;
   }
-  LOG_PRINTF("[mount] getfsstat: %d of %d entries\n", size2, nitems);
+  LOG_PRINTF("getfsstat: %d of %d entries\n", size2, nitems);
 
   *bufp = buf;
 
@@ -167,7 +167,7 @@ print_mountpoints(void) {
   struct statfs *buf;
   int nitems;
 
-  LOG_PUTS("[mount] listing mount points");
+  LOG_PUTS("listing mount points");
   if((nitems = _getmntinfo(&buf, MNT_NOWAIT)) < 0) {
     LOG_PERROR("_getmntinfo");
     return -1;

@@ -119,7 +119,7 @@ static char **
 sh_splitstring(char *line, char *delim) {
   int bufsize = SHELL_TOK_BUFSIZE;
   int position = 0;
-  char **tokens = calloc(bufsize, sizeof(char));
+  char **tokens = calloc(bufsize, sizeof(char *));
   char *token, **tokens_backup;
   char *state = 0;
 
@@ -151,12 +151,80 @@ sh_splitstring(char *line, char *delim) {
   return tokens;
 }
 
+/* Splits a command into arguments on whitespace. A single- or double-quoted
+ * run stays in one argument and its quotes are removed; inside double quotes
+ * a backslash escapes " and \. The line is rewritten in place. */
+static char **
+sh_splitargs(char *line) {
+  int bufsize = SHELL_TOK_BUFSIZE;
+  int position = 0;
+  char **tokens = calloc(bufsize, sizeof(char *));
+  char **tokens_backup;
+  char *src = line;
+  char *dst;
+  char quote;
+
+  if(!tokens) {
+    perror("calloc");
+    return NULL;
+  }
+
+  while(1) {
+    while(*src && strchr(SHELL_ARG_DELIM, *src)) {
+      src++;
+    }
+    if(!*src) {
+      break;
+    }
+
+    if(position + 1 >= bufsize) {
+      bufsize += SHELL_TOK_BUFSIZE;
+      tokens_backup = tokens;
+      tokens = realloc(tokens, bufsize * sizeof(char *));
+      if(!tokens) {
+        perror("realloc");
+        free(tokens_backup);
+        return NULL;
+      }
+    }
+
+    dst = src;
+    quote = 0;
+    tokens[position++] = dst;
+    while(*src && (quote || !strchr(SHELL_ARG_DELIM, *src))) {
+      if(quote) {
+        if(*src == quote) {
+          quote = 0;
+          src++;
+          continue;
+        }
+        if(quote == '"' && *src == '\\' && (src[1] == '"' || src[1] == '\\')) {
+          src++;
+        }
+        *dst++ = *src++;
+      } else if(*src == '\'' || *src == '"') {
+        quote = *src++;
+      } else {
+        *dst++ = *src++;
+      }
+    }
+
+    if(*src) {
+      src++;
+    }
+    *dst = 0;
+  }
+
+  tokens[position] = NULL;
+  return tokens;
+}
+
 static int
 sh_waitpid(pid_t pid) {
   int status;
   pid_t res;
 
-  LOG_PRINTF("[sh] waiting for pid %d\n", (int)pid);
+  LOG_PRINTF("waiting for pid %d\n", (int)pid);
   if((res = waitpid(pid, &status, WUNTRACED)) < 0) {
     LOG_PERROR("waitpid");
     perror("waitpid");
@@ -164,20 +232,20 @@ sh_waitpid(pid_t pid) {
   }
 
   if(WIFEXITED(status)) {
-    LOG_PRINTF("[sh] pid %d exited with status %d\n", (int)pid,
+    LOG_PRINTF("pid %d exited with status %d\n", (int)pid,
                WEXITSTATUS(status));
     return WEXITSTATUS(status);
   }
 
   if(WIFSIGNALED(status)) {
-    LOG_PRINTF("[sh] pid %d killed by signal %d (%s)\n", (int)pid,
+    LOG_PRINTF("pid %d killed by signal %d (%s)\n", (int)pid,
                WTERMSIG(status), strsignal(WTERMSIG(status)));
     puts(strsignal(WTERMSIG(status)));
     return -1;
   }
 
   if(WIFSTOPPED(status)) {
-    LOG_PRINTF("[sh] pid %d stopped by signal %d (%s)\n", (int)pid,
+    LOG_PRINTF("pid %d stopped by signal %d (%s)\n", (int)pid,
                WSTOPSIG(status), strsignal(WSTOPSIG(status)));
     puts(strsignal(WSTOPSIG(status)));
   }
@@ -287,25 +355,25 @@ sh_execute(char **argv) {
       used += snprintf(line + used, sizeof(line) - used, "%s%s", i ? " " : "",
                        argv[i]);
     }
-    LOG_PRINTF("[sh] pid %d: run '%s' (argc=%d)\n", getpid(), line, argc);
+    LOG_PRINTF("pid %d: run '%s' (argc=%d)\n", getpid(), line, argc);
   }
 
   if((pid = builtin_cmd_run(argv[0], argc, argv)) >= 0) {
-    LOG_PRINTF("[sh] '%s': builtin started, pid=%d\n", argv[0], (int)pid);
+    LOG_PRINTF("'%s': builtin started, pid=%d\n", argv[0], (int)pid);
     return pid;
   }
 
   if(!sh_which(argv[0], path) && (elf = sh_readfile(path, &elf_size))) {
-    LOG_PRINTF("[sh] '%s': not a builtin, spawning %s (%zu bytes)\n", argv[0],
+    LOG_PRINTF("'%s': not a builtin, spawning %s (%zu bytes)\n", argv[0],
                path, elf_size);
     pid = shsrv_spawn(STDOUT_FILENO, argv, elf, elf_size);
-    LOG_PRINTF("[sh] '%s': elfldr_spawn returned pid=%d errno=%d\n", argv[0],
+    LOG_PRINTF("'%s': elfldr_spawn returned pid=%d errno=%d\n", argv[0],
                (int)pid, errno);
     free(elf);
     return pid;
   }
 
-  LOG_PRINTF("[sh] '%s': command not found\n", argv[0]);
+  LOG_PRINTF("'%s': command not found\n", argv[0]);
   fprintf(stderr, "%s: command not found\n", argv[0]);
 
   return -1;
@@ -414,7 +482,7 @@ sh_thread(void *ctx) {
     outfd = dup(1);
 
     for(int i = 0; cmds[i]; i++) {
-      if(!(args = sh_splitstring(cmds[i], SHELL_ARG_DELIM))) {
+      if(!(args = sh_splitargs(cmds[i]))) {
         continue;
       }
 
@@ -553,12 +621,12 @@ main(int argc, char **argv) {
   pthread_t trd;
   ssize_t len;
 
-  LOG_PRINTF("[sh] main entered (pid %d)\n", (int)getpid());
+  LOG_PRINTF("main entered (pid %d)\n", (int)getpid());
 
   setsid();
 
   state.remote_fd = dup(STDIN_FILENO);
-  LOG_PRINTF("[sh] remote fd %d\n", state.remote_fd);
+  LOG_PRINTF("remote fd %d\n", state.remote_fd);
 
   if(!(state.telnet
        = telnet_init(telopts, sh_telnet_evt, TELNET_FLAG_NVT_EOL, &state))) {
@@ -592,7 +660,7 @@ main(int argc, char **argv) {
   }
   setvbuf(stderr, NULL, _IONBF, 0);
 
-  LOG_PRINTF("[sh] starting the shell thread\n");
+  LOG_PRINTF("starting the shell thread\n");
   pthread_create(&trd, NULL, sh_thread, &state);
 
   memset(pollfds, 0, sizeof(pollfds));
