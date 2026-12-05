@@ -44,6 +44,7 @@ int sceHttpTerm(int);
 int sceHttpsLoadCert(int, int, const ssl_data_t **, const ssl_data_t *,
                      const ssl_data_t *);
 int sceHttpsSetSslCallback(int, void *, void *);
+int sceHttpSetResponseHeaderMaxSize(int, size_t);
 int sceHttpCreateTemplate(int, const char *, int, int);
 int sceHttpDeleteTemplate(int);
 int sceHttpCreateConnectionWithURL(int, const char *, int);
@@ -69,6 +70,8 @@ int sceKernelDlsym(int, const char *, void **);
 #define HTTP_CONNECT_TIMEOUT_US (6 * 1000 * 1000)
 #define HTTP_SEND_TIMEOUT_US (6 * 1000 * 1000)
 #define HTTP_RECV_TIMEOUT_US (8 * 1000 * 1000)
+#define HTTP_HEADER_MAX 0x10000
+#define EXTRA_ROOTS_MAX (1024 * 1024)
 
 #include "roots.inc"
 
@@ -83,6 +86,7 @@ typedef struct http_api {
   int (*load_cert)(int, int, const ssl_data_t **, const ssl_data_t *,
                    const ssl_data_t *);
   int (*set_ssl_callback)(int, void *, void *);
+  int (*set_header_max)(int, size_t);
   int (*create_template)(int, const char *, int, int);
   int (*delete_template)(int);
   int (*create_connection)(int, const char *, int);
@@ -149,6 +153,7 @@ http_load_api(void) {
   api.http_term = sceHttpTerm;
   api.load_cert = sceHttpsLoadCert;
   api.set_ssl_callback = sceHttpsSetSslCallback;
+  api.set_header_max = sceHttpSetResponseHeaderMaxSize;
   api.create_template = sceHttpCreateTemplate;
   api.delete_template = sceHttpDeleteTemplate;
   api.create_connection = sceHttpCreateConnectionWithURL;
@@ -192,6 +197,7 @@ http_load_api(void) {
   REQUIRE(http_term, "sceHttpTerm");
   REQUIRE(load_cert, "sceHttpsLoadCert");
   REQUIRE(set_ssl_callback, "sceHttpsSetSslCallback");
+  REQUIRE(set_header_max, "sceHttpSetResponseHeaderMaxSize");
   REQUIRE(create_template, "sceHttpCreateTemplate");
   REQUIRE(delete_template, "sceHttpDeleteTemplate");
   REQUIRE(create_connection, "sceHttpCreateConnectionWithURL");
@@ -216,33 +222,111 @@ http_ssl_callback(void) {
   return 0;
 }
 
-/* Trusts the bundled roots so https certificates are really verified. The SSL
- * library takes each root as its own PEM entry; DER is refused as
- * SCE_SSL_ERROR_INVALID_FORMAT. */
-static int
-http_trust_roots(void) {
-  const size_t count = sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0]);
-  const ssl_data_t *list[sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0])];
-  ssl_data_t data[sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0])];
+static char *
+http_read_file(const char *path, size_t *size) {
+  char *buf;
+  FILE *file;
+  long len;
 
-  for(size_t i = 0; i < count; i++) {
-    data[i].ptr = (char *)ROOT_CERTS[i];
-    data[i].size = strlen(ROOT_CERTS[i]);
-    list[i] = &data[i];
+  if(!(file = fopen(path, "rb"))) {
+    perror(path);
+    return NULL;
+  }
+  if(fseek(file, 0, SEEK_END) || (len = ftell(file)) < 0 || len > EXTRA_ROOTS_MAX
+     || fseek(file, 0, SEEK_SET) || !(buf = malloc(len + 1))) {
+    fprintf(stderr, "%s: cannot be read as a root certificate bundle\n", path);
+    fclose(file);
+    return NULL;
+  }
+  if(fread(buf, 1, len, file) != (size_t)len) {
+    perror(path);
+    free(buf);
+    fclose(file);
+    return NULL;
+  }
+  fclose(file);
+  buf[len] = 0;
+  *size = len;
+
+  return buf;
+}
+
+/* Trusts the bundled roots, plus every certificate in the PEM bundle at
+ * extra_path if one is given, so https certificates are really verified. The
+ * SSL library takes each root as its own PEM entry; DER is refused as
+ * SCE_SSL_ERROR_INVALID_FORMAT, and a bundle in a single entry is not split. */
+static int
+http_trust_roots(const char *extra_path) {
+  static const char begin[] = "-----BEGIN CERTIFICATE-----";
+  static const char end[] = "-----END CERTIFICATE-----";
+  const size_t builtin = sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0]);
+  size_t extra_size = 0;
+  size_t count = builtin;
+  size_t room = builtin;
+  const ssl_data_t **list;
+  ssl_data_t *data;
+  char *extra = NULL;
+  int ret = -1;
+
+  if(extra_path) {
+    if(!(extra = http_read_file(extra_path, &extra_size))) {
+      return -1;
+    }
+    for(char *p = extra; (p = strstr(p, begin)); p += sizeof(begin) - 1) {
+      room++;
+    }
   }
 
-  return http_step("sceHttpsLoadCert",
-                   api.load_cert(g_libhttpCtxId, (int)count, list, NULL, NULL));
+  data = calloc(room, sizeof(*data));
+  list = calloc(room, sizeof(*list));
+  if(data && list) {
+    for(size_t i = 0; i < builtin; i++) {
+      data[i].ptr = (char *)ROOT_CERTS[i];
+      data[i].size = strlen(ROOT_CERTS[i]);
+    }
+
+    for(char *p = extra; p && (p = strstr(p, begin)) && count < room;) {
+      char *stop = strstr(p, end);
+
+      if(!stop) {
+        break;
+      }
+      stop += sizeof(end) - 1;
+      if(*stop == '\r') {
+        stop++;
+      }
+      if(*stop == '\n') {
+        stop++;
+      }
+      data[count].ptr = p;
+      data[count].size = stop - p;
+      count++;
+      p = stop;
+    }
+
+    for(size_t i = 0; i < count; i++) {
+      list[i] = &data[i];
+    }
+
+    ret = http_step("sceHttpsLoadCert",
+                    api.load_cert(g_libhttpCtxId, (int)count, list, NULL, NULL));
+  }
+
+  free(list);
+  free(data);
+  free(extra);
+
+  return ret;
 }
 
 /* Brings up net, ssl and http contexts in the order the SCE libraries
- * require, each feeding the next. For https the bundled roots are trusted, or
- * with insecure set the certificate check is turned off. http_fini() tears the
+ * require, each feeding the next. The bundled roots are trusted for every url,
+ * since an http url can redirect to https, or with insecure set the
+ * certificate check is turned off. http_fini() tears the
  * same ids down in reverse. */
 static int
-http_init(const char *agent, const char *url, int insecure) {
-  int https = !strncmp(url, "https:", 6);
-
+http_init(const char *agent, const char *url, int insecure,
+          const char *extra_ca) {
   if(http_load_api()) {
     return -1;
   }
@@ -266,7 +350,7 @@ http_init(const char *agent, const char *url, int insecure) {
     return -1;
   }
 
-  if(https && !insecure && http_trust_roots() < 0) {
+  if(!insecure && http_trust_roots(extra_ca) < 0) {
     return -1;
   }
 
@@ -275,7 +359,10 @@ http_init(const char *agent, const char *url, int insecure) {
     return -1;
   }
 
-  if(https && insecure
+  http_step("sceHttpSetResponseHeaderMaxSize",
+            api.set_header_max(g_tmplId, HTTP_HEADER_MAX));
+
+  if(insecure
      && http_step("sceHttpsSetSslCallback",
                   api.set_ssl_callback(g_tmplId, http_ssl_callback, 0))
             < 0) {
@@ -361,8 +448,9 @@ http_fini(void) {
 
 static void
 http_usage(const char *cmd) {
-  printf("usage: %s [-k] [-o PATH] <URL>\n", cmd);
+  printf("usage: %s [-k] [-c FILE] [-o PATH] <URL>\n", cmd);
   printf("  -k  do not verify the https certificate\n");
+  printf("  -c  also trust the PEM certificates in FILE\n");
 }
 
 static char *
@@ -380,6 +468,7 @@ int
 main(int argc, char **argv) {
   int fdout = STDOUT_FILENO;
   int insecure = 0;
+  char *extra_ca = NULL;
   char *path = NULL;
   int error = 0;
   int c;
@@ -389,10 +478,13 @@ main(int argc, char **argv) {
     return 1;
   }
 
-  while((c = getopt(argc, argv, "ko:")) != -1) {
+  while((c = getopt(argc, argv, "kc:o:")) != -1) {
     switch(c) {
       case 'k':
         insecure = 1;
+        break;
+      case 'c':
+        extra_ca = abspath(optarg);
         break;
       case 'o':
         path = abspath(optarg);
@@ -415,7 +507,7 @@ main(int argc, char **argv) {
     return 1;
   }
 
-  if(!(error = http_init("http_get/1.0", argv[optind], insecure))) {
+  if(!(error = http_init("http_get/1.0", argv[optind], insecure, extra_ca))) {
     error = http_get(fdout);
   }
 
