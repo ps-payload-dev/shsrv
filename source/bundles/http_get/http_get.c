@@ -211,99 +211,28 @@ http_load_api(void) {
 #endif
 }
 
-/* The SSL library only accepts root certificates as PEM text, while roots.inc
- * keeps them as DER. Wraps the DER in base64 with 64-column lines and the
- * BEGIN/END CERTIFICATE markers. The result is not NUL terminated. */
-static char *
-der_to_pem(const uint8_t *der, size_t len, size_t *pem_len) {
-  static const char alphabet[]
-      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  static const char head[] = "-----BEGIN CERTIFICATE-----\n";
-  static const char tail[] = "-----END CERTIFICATE-----\n";
-  size_t b64 = (len + 2) / 3 * 4;
-  char *pem = malloc(sizeof(head) + b64 + b64 / 64 + 2 + sizeof(tail));
-  char *p = pem;
-  int col = 0;
-
-  if(!pem) {
-    return 0;
-  }
-
-  memcpy(p, head, sizeof(head) - 1);
-  p += sizeof(head) - 1;
-
-  for(size_t i = 0; i < len; i += 3) {
-    uint32_t v = (uint32_t)der[i] << 16;
-    char out[4];
-
-    if(i + 1 < len) {
-      v |= (uint32_t)der[i + 1] << 8;
-    }
-    if(i + 2 < len) {
-      v |= der[i + 2];
-    }
-
-    out[0] = alphabet[(v >> 18) & 63];
-    out[1] = alphabet[(v >> 12) & 63];
-    out[2] = i + 1 < len ? alphabet[(v >> 6) & 63] : '=';
-    out[3] = i + 2 < len ? alphabet[v & 63] : '=';
-
-    for(int k = 0; k < 4; k++) {
-      *p++ = out[k];
-      if(++col == 64) {
-        *p++ = '\n';
-        col = 0;
-      }
-    }
-  }
-
-  if(col) {
-    *p++ = '\n';
-  }
-  memcpy(p, tail, sizeof(tail) - 1);
-  p += sizeof(tail) - 1;
-  *pem_len = p - pem;
-
-  return pem;
-}
-
 static int
 http_ssl_callback(void) {
   return 0;
 }
 
-/* Trusts the bundled roots so https certificates are really verified. */
+/* Trusts the bundled roots so https certificates are really verified. The SSL
+ * library takes each root as its own PEM entry; DER is refused as
+ * SCE_SSL_ERROR_INVALID_FORMAT. */
 static int
 http_trust_roots(void) {
-  static const struct {
-    const uint8_t *der;
-    size_t len;
-  } roots[] = {
-    { ISRG_ROOT_X1, sizeof(ISRG_ROOT_X1) },
-    { ISRG_ROOT_X2, sizeof(ISRG_ROOT_X2) },
-  };
-  const size_t count = sizeof(roots) / sizeof(roots[0]);
-  const ssl_data_t *list[sizeof(roots) / sizeof(roots[0])];
-  ssl_data_t data[sizeof(roots) / sizeof(roots[0])];
-  int ret;
+  const size_t count = sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0]);
+  const ssl_data_t *list[sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0])];
+  ssl_data_t data[sizeof(ROOT_CERTS) / sizeof(ROOT_CERTS[0])];
 
   for(size_t i = 0; i < count; i++) {
-    if(!(data[i].ptr = der_to_pem(roots[i].der, roots[i].len, &data[i].size))) {
-      for(size_t j = 0; j < i; j++) {
-        free(data[j].ptr);
-      }
-      return -1;
-    }
+    data[i].ptr = (char *)ROOT_CERTS[i];
+    data[i].size = strlen(ROOT_CERTS[i]);
     list[i] = &data[i];
   }
 
-  ret = http_step("sceHttpsLoadCert",
-                  api.load_cert(g_libhttpCtxId, (int)count, list, NULL, NULL));
-  for(size_t i = 0; i < count; i++) {
-    free(data[i].ptr);
-  }
-
-  return ret;
+  return http_step("sceHttpsLoadCert",
+                   api.load_cert(g_libhttpCtxId, (int)count, list, NULL, NULL));
 }
 
 /* Brings up net, ssl and http contexts in the order the SCE libraries
