@@ -30,6 +30,10 @@ int sceAppInstUtilInitialize(void);
 
 #ifdef __PROSPERO__
 
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+
 typedef struct pkg_metadata {
   const char *uri;
   const char *ex_uri;
@@ -37,6 +41,8 @@ typedef struct pkg_metadata {
   const char *content_id;
   const char *content_name;
   const char *icon_url;
+  uint32_t slot;
+  uint32_t is_playgo_enabled;
 } pkg_metadata_t;
 
 typedef struct pkg_info {
@@ -46,15 +52,87 @@ typedef struct pkg_info {
 } pkg_info_t;
 
 typedef struct playgo_info {
-  char lang[8][30];
-  char scenario_ids[3][64];
-  char content_ids[64];
+  char languages[30][8];
+  char scenario_ids[64][3];
+  char content_ids[64][48];
   long unknown[810];
 } playgo_info_t;
+
+_Static_assert(sizeof(pkg_metadata_t) == 0x38, "pkg metadata ABI mismatch");
+_Static_assert(sizeof(playgo_info_t) == 0x2700, "playgo info ABI mismatch");
 
 int sceAppInstUtilInstallByPackage(const pkg_metadata_t *, pkg_info_t *,
                                    playgo_info_t *);
 
+#define PKG_CNT_MAGIC 0x7f434e54u
+#define PKG_FIH_MAGIC 0x7f464948u
+#define PKG_LIH_MAGIC 0x7f4c4948u
+#define PKG_HEADER_SIZE 0xa0
+
+static uint32_t
+read_be32(const uint8_t *p) {
+  return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8
+       | (uint32_t)p[3];
+}
+
+static uint64_t
+read_le64(const uint8_t *p) {
+  uint64_t v = 0;
+
+  for(int i = 7; i >= 0; i--) {
+    v = v << 8 | p[i];
+  }
+
+  return v;
+}
+
+/* Reads the 36 character content id from the header of a pkg, looking
+ * through the wrapper that PS5 packages put around the container. */
+static int
+pkg_read_content_id(const char *path, char *content_id) {
+  uint8_t header[PKG_HEADER_SIZE];
+  uint64_t container = 0;
+  uint32_t magic;
+  int fd;
+
+  if((fd = open(path, O_RDONLY)) < 0) {
+    return -1;
+  }
+
+  if(pread(fd, header, sizeof(header), 0) != (ssize_t)sizeof(header)) {
+    close(fd);
+    return -1;
+  }
+
+  magic = read_be32(header);
+  if(magic == PKG_FIH_MAGIC) {
+    container = read_le64(header + 0x58);
+  } else if(magic == PKG_LIH_MAGIC) {
+    container = read_le64(header + 0x30);
+  } else if(magic != PKG_CNT_MAGIC) {
+    close(fd);
+    return -1;
+  }
+
+  if(container
+     && pread(fd, header, sizeof(header), (off_t)container)
+            != (ssize_t)sizeof(header)) {
+    close(fd);
+    return -1;
+  }
+  close(fd);
+
+  if(read_be32(header) != PKG_CNT_MAGIC) {
+    return -1;
+  }
+
+  memcpy(content_id, header + 0x40, 36);
+  content_id[36] = 0;
+
+  return 0;
+}
+
+/* Installs a pkg given as a URL or as a path to a file on the console. */
 int
 main(int argc, char **argv) {
   playgo_info_t playgoinfo = { 0 };
@@ -65,24 +143,63 @@ main(int argc, char **argv) {
                               .icon_url = "",
                               .ex_uri = "",
                               .uri = "" };
+  char content_id[37] = "";
+  char uri[PATH_MAX + 8];
+  const char *name;
+  int result;
 
   if(argc < 2) {
-    printf("Usage: %s URL\n", argv[0]);
+    printf("Usage: %s URL|PKG_PATH\n", argv[0]);
     return -1;
   }
 
-  if(sceAppInstUtilInitialize()) {
-    return -1;
-  }
-
-  metainfo.uri = argv[1];
-  for(int i = 0; metainfo.uri[i]; i++) {
-    if(metainfo.uri[i] == '/') {
-      metainfo.content_name = metainfo.uri + i + 1;
+  name = argv[1];
+  for(int i = 0; argv[1][i]; i++) {
+    if(argv[1][i] == '/') {
+      name = argv[1] + i + 1;
     }
   }
 
-  return sceAppInstUtilInstallByPackage(&metainfo, &pkginfo, &playgoinfo);
+  if(strstr(argv[1], "://")) {
+    metainfo.uri = argv[1];
+  } else {
+    struct stat st;
+
+    if(stat(argv[1], &st)) {
+      perror(argv[1]);
+      return -1;
+    }
+
+    if(pkg_read_content_id(argv[1], content_id)) {
+      fprintf(stderr, "%s: not a valid pkg\n", argv[1]);
+      return -1;
+    }
+
+    /* /data is only reachable by the installer through /user/data */
+    if(!strncmp(argv[1], "/data/", 6)) {
+      snprintf(uri, sizeof(uri), "/user%s", argv[1]);
+    } else {
+      snprintf(uri, sizeof(uri), "%s", argv[1]);
+    }
+
+    metainfo.uri = uri;
+    metainfo.content_id = content_id;
+  }
+  metainfo.content_name = name;
+
+  if(sceAppInstUtilInitialize()) {
+    fprintf(stderr, "sceAppInstUtilInitialize failed\n");
+    return -1;
+  }
+
+  result = sceAppInstUtilInstallByPackage(&metainfo, &pkginfo, &playgoinfo);
+  LOG_PRINTF("sceAppInstUtilInstallByPackage(%s): 0x%x\n", metainfo.uri,
+             result);
+  if(result) {
+    fprintf(stderr, "install failed: 0x%08x\n", result);
+  }
+
+  return result;
 }
 
 #else
