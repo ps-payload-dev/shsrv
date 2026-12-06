@@ -14,6 +14,7 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,18 +149,82 @@ launch_app(int argc, char **argv) {
   return EXIT_SUCCESS;
 }
 
+static int g_saved_stdout = -1;
+static int g_saved_stderr = -1;
+
+/* The system libraries print their own diagnostics, and the fallback between
+ * the launch methods is expected, so hide all output while launching. */
+static void
+quiet_begin(void) {
+  int null = open("/dev/null", O_WRONLY);
+
+  if(null < 0) {
+    return;
+  }
+
+  fflush(NULL);
+  g_saved_stdout = dup(STDOUT_FILENO);
+  g_saved_stderr = dup(STDERR_FILENO);
+  dup2(null, STDOUT_FILENO);
+  dup2(null, STDERR_FILENO);
+  close(null);
+}
+
+static void
+quiet_end(void) {
+  fflush(NULL);
+
+  if(g_saved_stdout >= 0) {
+    dup2(g_saved_stdout, STDOUT_FILENO);
+    close(g_saved_stdout);
+    g_saved_stdout = -1;
+  }
+
+  if(g_saved_stderr >= 0) {
+    dup2(g_saved_stderr, STDERR_FILENO);
+    close(g_saved_stderr);
+    g_saved_stderr = -1;
+  }
+}
+
+static int
+browse_quietly(int argc, char **argv) {
+  int err;
+
+  if(argc < 2) {
+    return launch_browser(argc, argv);
+  }
+
+  quiet_begin();
+  if(sceUserServiceInitialize(0)) {
+    quiet_end();
+    perror("sceUserServiceInitialize");
+    return EXIT_FAILURE;
+  }
+
+  err = launch_browser(argc, argv);
+  sceUserServiceTerminate();
+  quiet_end();
+
+  if(err) {
+    fprintf(stderr, "browse: unable to open %s\n", argv[1]);
+  }
+
+  return err;
+}
+
 int
 main(int argc, char **argv) {
+  if(!strcmp(argv[0], "browse")) {
+    return browse_quietly(argc, argv);
+  }
+
   if(sceUserServiceInitialize(0)) {
     perror("sceUserServiceInitialize");
     return EXIT_FAILURE;
   }
 
   atexit(sceUserServiceTerminate);
-
-  if(!strcmp(argv[0], "browse")) {
-    return launch_browser(argc, argv);
-  }
 
   if(!strcmp(argv[0], "launch")) {
     return launch_app(argc, argv);

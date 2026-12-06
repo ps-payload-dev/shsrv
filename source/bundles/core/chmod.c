@@ -27,6 +27,11 @@ chmod_main(int argc, char **argv) {
   int mode;
   int r;
 
+  if(argc < 3) {
+    fprintf(stderr, "usage: %s <mode> <file>...\n", argv[0]);
+    return 1;
+  }
+
   r = 0;
   mode = 0;
   cp = argv[1];

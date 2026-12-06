@@ -31,6 +31,11 @@ chgrp_main(int argc, char **argv) {
   struct stat statBuf;
   int r;
 
+  if(argc < 3) {
+    fprintf(stderr, "usage: %s <gid> <file>...\n", argv[0]);
+    return 1;
+  }
+
   r = 0;
   cp = argv[1];
 
