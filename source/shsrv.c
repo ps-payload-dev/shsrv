@@ -247,10 +247,12 @@ resumed_from_suspend(void) {
  * when the listener dies or keeps polling ready without yielding a client. */
 static int
 serve_sh(uint16_t port, int notify_user) {
+  static int announced = 0;
   struct sockaddr_in server_addr;
   struct sockaddr_in client_addr;
 
-  char ip[INET_ADDRSTRLEN];
+  char ifname[64] = "";
+  char ip[INET_ADDRSTRLEN] = "";
   char *argv[] = { "sh", 0 };
   struct ifaddrs *ifaddr;
   int ifaddr_wait = 1;
@@ -279,16 +281,18 @@ serve_sh(uint16_t port, int notify_user) {
     }
 
     struct sockaddr_in *in = (struct sockaddr_in *)ifa->ifa_addr;
-    inet_ntop(AF_INET, &(in->sin_addr), ip, sizeof(ip));
+    char tmp[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &(in->sin_addr), tmp, sizeof(tmp));
 
-    if(!strncmp("0.", ip, 2)) {
+    if(!strncmp("0.", tmp, 2) || !strncmp("169.254.", tmp, 8)) {
       continue;
     }
+
+    /* use the primary address of the console, ignore any others */
+    strncpy(ip, tmp, sizeof(ip) - 1);
+    strncpy(ifname, ifa->ifa_name, sizeof(ifname) - 1);
     ifaddr_wait = 0;
-    if(notify_user) {
-      notify("Serving shell on %s:%d (%s)", ip, port, ifa->ifa_name);
-    }
-    LOG_PRINTF("Serving shell on %s:%d (%s)\n", ip, port, ifa->ifa_name);
+    break;
   }
 
   freeifaddrs(ifaddr);
@@ -328,6 +332,14 @@ serve_sh(uint16_t port, int notify_user) {
   if(listen(srvfd, 5) != 0) {
     LOG_PERROR("listen");
     return -1;
+  }
+
+  if(!announced) {
+    if(notify_user) {
+      notify("Serving shell on %s:%d (%s)", ip, port, ifname);
+    }
+    LOG_PRINTF("Serving shell on %s:%d (%s)\n", ip, port, ifname);
+    announced = 1;
   }
 
   fcntl(srvfd, F_SETFL, fcntl(srvfd, F_GETFL, 0) | O_NONBLOCK);
